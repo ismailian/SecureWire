@@ -360,6 +360,69 @@ fn m3_sections_with_sudo_password() {
     ));
 }
 
+fn fw_of(ev: &[EventKind]) -> Option<&sw_core::model::Firewall> {
+    ev.iter().rev().find_map(|e| match e {
+        EventKind::Firewall(f) => Some(f),
+        _ => None,
+    })
+}
+
+#[test]
+fn ufw_is_reread_only_when_its_files_change() {
+    let Some(mut r) = Run::start_priv("ufw", (1, 1, 1), "root", None) else {
+        return;
+    };
+    let frames = r.until(10, |f| is_data(f, Section::Fw));
+    let ev = r.events(frames);
+    let fw = fw_of(&ev).expect("firewall");
+    let u = fw.manageable().expect("ufw rules listed");
+    assert!(u.active && u.incoming == "deny" && u.rules.len() == 2);
+    assert!(u.rules.iter().all(|e| e.rule.is_some()));
+    // Past the first second (the files' mtimes still look new then), ticks reuse the last
+    // read: no ufw process at all.
+    std::thread::sleep(Duration::from_millis(2500));
+    let reads = r.host().ufw_reads();
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(r.host().ufw_reads(), reads, "ufw ran without a change");
+    // An admin adds a rule in a terminal: the next tick sees it.
+    r.host().run("ufw allow 8080/tcp");
+    let frames = r.until(10, |f| is_data(f, Section::Fw));
+    let ev = r.events(frames);
+    let u = fw_of(&ev).and_then(|f| f.manageable()).expect("ufw");
+    assert_eq!(u.rules.len(), 3);
+    // NOW (sent after an action) always reads again.
+    let reads = r.host().ufw_reads();
+    r.send("NOW fw");
+    r.until(10, |f| {
+        matches!(
+            f,
+            Frame::Same {
+                section: Section::Fw,
+                ..
+            }
+        ) || is_data(f, Section::Fw)
+    });
+    assert!(r.host().ufw_reads() > reads);
+}
+
+#[test]
+fn inactive_ufw_rides_along_with_the_kernel_firewall() {
+    let Some(mut r) = Run::start_priv("ufw-off", (1, 1, 1), "root", None) else {
+        return;
+    };
+    r.host().run("ufw disable >/dev/null");
+    r.send("NOW fw");
+    let frames = r.until(10, |f| {
+        is_data(f, Section::Fw)
+            && matches!(f, Frame::Data { payload, .. } if payload.starts_with("backend iptables"))
+    });
+    let ev = r.events(frames);
+    let fw = fw_of(&ev).expect("firewall");
+    assert!(fw.backend == "iptables" && fw.accepts_all());
+    let u = fw.manageable().expect("ufw block");
+    assert!(!u.active && u.rules.len() == 2 && u.incoming == "deny");
+}
+
 #[test]
 fn privileged_sections_need_sudo() {
     // No privilege → fw/f2b report needs-sudo, never empty data.

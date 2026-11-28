@@ -90,7 +90,7 @@ The main loop sleeps with `read -t <time_to_next_due> line`, so a control comman
 | `svc` | medium 10 s (mode-dependent, §3) | `systemctl show -p Id,ActiveState,SubState,MainPID,MemoryCurrent,CPUUsageNSec,ActiveEnterTimestampMonotonic,NRestarts,Result <units…>` — **one call for all units** | 1 | — |
 | `ports` | slow 60 s | `ss -Htlnup` | 1 | root for process names (via `$SUDO`, §9) |
 | `conns` | slow 60 s / `NOW` | `ss -Htn state established` (counts + top peers) | 1 | — |
-| `fw` | slow 60 s | `$SUDO ufw status verbose` → else `$SUDO nft -j list ruleset` → else `$SUDO iptables -S` | 1 | sudo |
+| `fw` | slow 60 s | `$SUDO ufw status verbose` + `ufw show added` (re-run only when ufw's files change, §16) → else `$SUDO nft list ruleset` → else `$SUDO iptables -S` | 0–2 | sudo |
 | `f2b` | slow 60 s | `$SUDO fail2ban-client status` + `status <jail>` per jail | 1 + jails | sudo |
 | `auth` | 300 s | failed-login count buckets (see below) | 2 | journal read access |
 | `timers` | slow, only when expanded | `systemctl list-timers --all --no-pager --output=json` (fallback: plain) + `crontab -l` | 2 | — |
@@ -156,7 +156,10 @@ One script that prints `key=value` lines:
 ```
 bash=5.2.21  uid=1000  sudo_n=0  requiretty=0  systemd=255  journal_read=1  ufw=1  nft=0  iptables=1
 fail2ban=1  ss=1  docker=0  os=ubuntu:24.04  init=systemd
+ssh=198.51.100.24 50412 203.0.113.10 22
 ```
+
+`ssh=` is `$SSH_CONNECTION`: this connection as the server sees it (client address and port, server address, sshd's port). The firewall's lockout check uses it (§16); each field is parsed strictly (IP addresses, port 1–65535) or dropped.
 
 The client uses this to pick collector mode (bash vs restart), enable/disable sections, decide which firewall backend to read, and label sudo-only features. Results are cached in memory per connection only.
 
@@ -207,7 +210,7 @@ Every action is a fixed template filled with **validated** arguments, run on a f
 | fail2ban jail | must be in the last `f2b` jail list |
 
 Examples: `$SUDO systemctl restart <unit>`, `$SUDO fail2ban-client set <jail> banip <ip>`, `du -xh --max-depth=1 <path> 2>/dev/null | sort -rh | head -n 20`.
-Destructive actions (stop, restart, ban, firewall change) always show a confirmation with the exact command.
+Destructive actions (stop, restart, ban, firewall change) always show a confirmation with the exact command. Firewall changes are built in `core::firewall` (§16).
 
 ## 8. Bandwidth & cost targets (per host, steady state, window focused)
 
@@ -320,3 +323,44 @@ Everything runs as the **login user** (never sudo) on channels of the host's one
 - Download: one exec channel per item, `scp -r -f -- '<path>'`. Records from the server are parsed by `core::files::parse_scp_record`, which refuses names with `/`, `.` or `..` (a hostile server can't write outside the chosen folder). The top-level record is renamed to the name the user chose. Folder totals come from one `du -sk` first. A partly written file is deleted on failure or cancel.
 - `\1`/`\2` replies are warnings/errors from the server's scp; warnings inside a folder skip that file and are reported at the end. Exit 127 → "scp is not installed on the server".
 - Progress events at most every 150 ms per transfer; cancel closes the channel. Transfers end with the session (no resume after a reconnect).
+
+## 16. Firewall management (ufw, v1.2)
+
+Rules are changed only through **ufw** (D-038). nftables and iptables output stays read-only.
+
+**Reading** — the `fw` section, as root:
+
+```
+backend ufw                                      ← ufw active
+Status: active                                   ← `ufw status verbose` (kernel view: policies,
+Default: deny (incoming), allow (outgoing), …       table used for port checks and alerts)
+To  Action  From …
+@@defaults
+DEFAULT_INPUT_POLICY="DROP"                      ← policy lines of /etc/default/ufw (builtins, no fork)
+@@added
+Added user rules (see 'ufw status' for running firewall):
+ufw allow 22/tcp                                 ← `ufw show added`: one line per user rule, in the
+ufw allow from 10.0.0.0/24 to any port 3306 …       order ufw checks them, IPv4/IPv6 twins merged
+```
+
+When ufw is installed but inactive, the frame is the kernel firewall's (`backend nftables` / `backend iptables` + its output), followed by a line `@@ufw` and the same ufw block, so rules can be prepared before ufw is enabled. With no other firewall content it is `backend ufw` with `Status: inactive`. ufw runs with `LC_ALL=C` (it translates its output).
+
+**Cost** — ufw is Python (~0.1 s CPU per call). Like fail2ban (D-030) it is re-run only when `/etc/ufw/user.rules`, `user6.rules`, `ufw.conf` or `/etc/default/ufw` is newer than the last read (`find -newermt`, one fork), on `NOW fw` (sent after every firewall action), or every 10 minutes; otherwise the last read is reused (`SAME`). nftables / iptables are cheap and read every tick. Test hook: `SW_ETC` (fake `/etc`).
+
+**Parsing** — each `ufw …` line becomes a `UfwRule` (`core::firewall`): verdict (allow/deny/reject/limit), direction or route, log, interfaces, protocol, source and destination (address/CIDR parsed as IPs, ports `22`, `80,443`, `6000:6007`, app profile names as ufw allows them), comment (no `'`, no control characters). A line with anything unexpected is kept as text (control characters stripped) and shown read-only.
+
+**Changing** — server actions (§7, `Action::Firewall`), always as root, always shown with the exact command first. Every value is single-quoted; keywords are fixed:
+
+| Operation | Command |
+|---|---|
+| Add | `ufw allow '443/tcp'`, `ufw allow from '10.0.0.0/24' to any port '3306' proto 'tcp' comment 'app'` |
+| Add above all others | `ufw prepend deny from '203.0.113.5'` (block an address: a deny below an allow never matches) |
+| Delete | `ufw delete allow '22/tcp'`, `ufw route delete allow in on 'eth0' out on 'eth1'` (by rule, without the comment: ufw matches it anyway; never by number) |
+| Enable | `ufw --force enable`, or `ufw allow '22/tcp' && ufw --force enable` when no rule surely lets SSH in |
+| Disable | `ufw disable` |
+| Default incoming | `ufw default deny\|reject\|allow incoming` |
+
+After the action the actor sends `NOW fw`. ufw's one-line answer ("Rules updated", "Rule deleted", "Could not delete non-existent rule") becomes a toast.
+
+**Lockout check** — before a change, the app evaluates ufw's rules (first match wins, then the default incoming policy) for a new TCP connection from `ssh=`'s client address to sshd's port (`ssh=`, else the port we dialled). A rule it can't evaluate (interface, unknown destination, app profile other than OpenSSH, source port) never counts as admitting, and a deny it can't evaluate counts as blocking. If ufw is active and the change turns "surely admitted" into "maybe not", the dialog shows a red warning. Enabling ufw adds the SSH allow rule when SSH isn't surely admitted. The current session is never cut: ufw keeps established connections.
+

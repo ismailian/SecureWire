@@ -30,4 +30,6 @@ if [ -r /etc/os-release ]; then
     . /etc/os-release
     echo "os=${ID:-unknown}:${VERSION_ID:-}"
 fi
+# client address, client port, server address, sshd port: for the firewall's lockout check
+echo "ssh=${SSH_CONNECTION:-}"
 echo "probe=done"

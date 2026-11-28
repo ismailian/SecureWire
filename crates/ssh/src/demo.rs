@@ -84,6 +84,123 @@ struct FakeServer {
     sect_w: u64,
     mysql_used: u64,
     redis_failed_at: f64,
+    fw: DemoUfw,
+}
+
+/// The demo's ufw: firewall actions really change it, so the WATCH panel can be tried out.
+struct DemoUfw {
+    active: bool,
+    incoming: &'static str,
+    rules: Vec<sw_core::firewall::UfwRule>,
+}
+
+impl DemoUfw {
+    fn new() -> Self {
+        let rules = [
+            "ufw allow 22/tcp",
+            "ufw allow 80,443/tcp",
+            "ufw allow from 10.0.0.0/24 to any port 3306 comment 'app servers'",
+        ]
+        .iter()
+        .filter_map(|l| sw_core::firewall::UfwRule::parse(l))
+        .collect();
+        Self {
+            active: true,
+            incoming: "deny",
+            rules,
+        }
+    }
+
+    /// `backend ufw`, `ufw status verbose`, `@@defaults`, `@@added`, as the collector sends.
+    fn payload(&self) -> String {
+        let mut o = String::from("backend ufw\n");
+        if self.active {
+            o.push_str(&format!(
+                "Status: active\nLogging: on (low)\nDefault: {} (incoming), allow (outgoing), disabled (routed)\nNew profiles: skip\n\n\
+                 To                         Action      From\n--                         ------      ----\n",
+                self.incoming
+            ));
+            for r in &self.rules {
+                o.push_str(&format!(
+                    "{:<26} {:<11} {}\n",
+                    r.to_text(),
+                    r.action_text(),
+                    r.from_text()
+                ));
+            }
+        } else {
+            o.push_str("Status: inactive\n");
+        }
+        let policy = match self.incoming {
+            "allow" => "ACCEPT",
+            "reject" => "REJECT",
+            _ => "DROP",
+        };
+        o.push_str(&format!(
+            "@@defaults\nDEFAULT_INPUT_POLICY=\"{policy}\"\n@@added\nAdded user rules (see 'ufw status' for running firewall):\n"
+        ));
+        if self.rules.is_empty() {
+            o.push_str("(None)");
+        }
+        let lines: Vec<String> = self.rules.iter().map(|r| r.ufw_line()).collect();
+        o.push_str(&lines.join("\n"));
+        o
+    }
+
+    /// Apply a change the way ufw would and answer with ufw's words.
+    fn apply(&mut self, op: &sw_core::firewall::FwOp) -> &'static str {
+        use sw_core::firewall::{FwOp, UfwRule, Verdict};
+        let bare = |r: &UfwRule| UfwRule {
+            comment: None,
+            ..r.clone()
+        };
+        match op {
+            FwOp::Add { rule, first } => {
+                if let Some(i) = self.rules.iter().position(|r| bare(r) == bare(rule)) {
+                    if self.rules[i] == *rule {
+                        return "Skipping adding existing rule";
+                    }
+                    self.rules[i] = rule.clone();
+                } else if *first {
+                    self.rules.insert(0, rule.clone());
+                } else {
+                    self.rules.push(rule.clone());
+                }
+                "Rules updated"
+            }
+            FwOp::Delete(rule) => match self.rules.iter().position(|r| bare(r) == bare(rule)) {
+                Some(i) => {
+                    self.rules.remove(i);
+                    "Rule deleted"
+                }
+                None => "Could not delete non-existent rule",
+            },
+            FwOp::Enable { allow_ssh } => {
+                if let Some(p) = allow_ssh {
+                    let mut r = UfwRule::new(Verdict::Allow);
+                    r.to.port = Some(p.to_string());
+                    r.proto = Some("tcp".into());
+                    if !self.rules.contains(&r) {
+                        self.rules.push(r);
+                    }
+                }
+                self.active = true;
+                "Firewall is active and enabled on system startup"
+            }
+            FwOp::Disable => {
+                self.active = false;
+                "Firewall stopped and disabled on system startup"
+            }
+            FwOp::DefaultIncoming(v) => {
+                self.incoming = match v {
+                    Verdict::Allow => "allow",
+                    Verdict::Reject => "reject",
+                    _ => "deny",
+                };
+                "Default incoming policy changed"
+            }
+        }
+    }
 }
 
 impl FakeServer {
@@ -105,6 +222,7 @@ impl FakeServer {
             sect_w: 80_000_000,
             mysql_used: 86_973_087_744,
             redis_failed_at: uptime - 180.0,
+            fw: DemoUfw::new(),
         }
     }
 
@@ -367,23 +485,7 @@ impl FakeServer {
                     "0 0 127.0.0.1:3306 127.0.0.1:44120 users:((\"mysqld\",pid=1342,fd=40))",
                 );
             }
-            Section::Fw => {
-                o.push_str(
-                    "backend ufw
-Status: active
-Default: deny (incoming), allow (outgoing), disabled (routed)
-
-To                         Action      From
---                         ------      ----
-",
-                );
-                o.push_str(
-                    "22/tcp                     ALLOW IN    Anywhere
-80,443/tcp                 ALLOW IN    Anywhere
-3306                       ALLOW IN    10.0.0.0/24
-22/tcp (v6)                ALLOW IN    Anywhere (v6)",
-                );
-            }
+            Section::Fw => o.push_str(&self.fw.payload()),
             Section::F2b => {
                 o.push_str(
                     "Status
@@ -648,6 +750,12 @@ impl DemoHost {
                 fingerprint: "SHA256:demo-host-key-not-real".into(),
                 sudo: SudoMode::Root,
             }),
+            // As probe.sh would report it: this connection as the server sees it.
+            EventKind::Probe(sw_core::parse::parse_probe(
+                "uid=0\nuser=root\nbash=5.2.21(1)-release\nsudo=1\nsudo_n=1\nsystemd=1\njournal_read=1\n\
+                 ufw=1\nnft=1\niptables=1\nfail2ban-client=1\nss=1\ndocker=0\nos=ubuntu:24.04\n\
+                 ssh=198.51.100.24 50412 203.0.113.10 22\nprobe=done\n",
+            )),
             EventKind::State(ConnState::Connected),
             EventKind::ServiceMode {
                 live_watching: true,
@@ -761,6 +869,35 @@ impl DemoHost {
             Command::SetServices(u) => {
                 self.units = u;
                 self.emit(Section::Svc);
+            }
+            // Firewall changes apply to the demo's own ufw (nothing leaves this process).
+            Command::RunAction {
+                id,
+                action: sw_core::actions::Action::Firewall(op),
+            } => {
+                let line = crate::collector::action_line(
+                    &sw_core::actions::Action::Firewall(op.clone()),
+                    SudoMode::Root,
+                );
+                let (ok, output) = match line {
+                    Ok(line) => {
+                        let said = self.server.fw.apply(&op);
+                        (
+                            true,
+                            format!(
+                                "(demo host — only its pretend firewall changed)\n$ {line}\n{said}\n"
+                            ),
+                        )
+                    }
+                    Err(e) => (false, e),
+                };
+                self.send([EventKind::ActionResult {
+                    id,
+                    ok,
+                    exit: ok.then_some(0),
+                    output,
+                }]);
+                self.emit(Section::Fw);
             }
             // Nothing runs on a demo host: report what would have run.
             Command::RunAction { id, action } => {
@@ -992,7 +1129,8 @@ mod tests {
             |e| matches!(e, EventKind::Static(h) if h.cpus == CORES as u32)
         ));
         assert!(has(
-            |e| matches!(e, EventKind::Firewall(f) if f.active && f.rules.len() == 4)
+            |e| matches!(e, EventKind::Firewall(f) if f.active && f.rules.len() == 3
+                && f.manageable().is_some_and(|u| u.rules.len() == 3 && u.rules.iter().all(|r| r.rule.is_some())))
         ));
         assert!(has(|e| matches!(e, EventKind::Jails(j) if j.len() == 2)));
         assert!(has(

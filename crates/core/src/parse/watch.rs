@@ -1,6 +1,7 @@
 //! M3 sections: ports, conns, fw, f2b, auth, timers, and the unit picker list.
 
 use super::num;
+use crate::firewall::Ufw;
 use crate::model::{AuthStats, Conn, Firewall, FwRule, Jail, Listener, Scheduled, Timer, UnitInfo};
 
 /// Split `host:port` / `[v6]:port` / `*:port`; interface suffixes (`%lo`) dropped.
@@ -98,6 +99,9 @@ fn columns(line: &str) -> Vec<String> {
 }
 
 /// `fw` payload: first line `backend <ufw|nftables|iptables>`, then that tool's output.
+/// For ufw: `ufw status verbose`, `@@defaults` + the policy lines of `/etc/default/ufw`,
+/// `@@added` + `ufw show added`. An inactive ufw adds the same block after a `@@ufw` line
+/// to the nftables / iptables output (protocol §16).
 pub fn parse_firewall(payload: &str) -> Firewall {
     let mut lines = payload.lines();
     let backend = lines
@@ -106,15 +110,27 @@ pub fn parse_firewall(payload: &str) -> Firewall {
         .unwrap_or("")
         .trim()
         .to_owned();
-    let body: Vec<&str> = lines.collect();
+    let all: Vec<&str> = lines.collect();
+    // ufw installed but inactive: its block follows the kernel firewall's output.
+    let (body, ufw_block) = match all.iter().position(|l| l.trim_end() == "@@ufw") {
+        Some(i) => (&all[..i], Some(&all[i + 1..])),
+        None => (&all[..], None),
+    };
     let mut fw = Firewall {
         backend: backend.clone(),
+        ufw: ufw_block.map(|b| Ufw::parse_block(b.iter().copied())),
         ..Default::default()
     };
     match backend.as_str() {
         "ufw" => {
+            fw.ufw = Some(Ufw::parse_block(body.iter().copied()));
+            // `ufw status verbose` comes first, then the `@@defaults` / `@@added` parts.
+            let status_end = body
+                .iter()
+                .position(|l| l.starts_with("@@"))
+                .unwrap_or(body.len());
             let mut in_table = false;
-            for l in &body {
+            for l in &body[..status_end] {
                 if let Some(s) = l.strip_prefix("Status:") {
                     fw.active = s.trim() == "active";
                 } else if let Some(d) = l.strip_prefix("Default:") {
@@ -147,7 +163,7 @@ pub fn parse_firewall(payload: &str) -> Firewall {
         }
         "iptables" => {
             fw.active = true;
-            for l in &body {
+            for l in body {
                 let t: Vec<&str> = l.split_whitespace().collect();
                 match t.as_slice() {
                     ["-P", chain, policy, ..] => match *chain {
@@ -183,7 +199,7 @@ pub fn parse_firewall(payload: &str) -> Firewall {
         }
         "nftables" => {
             fw.active = body.iter().any(|l| l.contains("chain "));
-            for l in &body {
+            for l in body {
                 let l = l.trim();
                 if l.contains("hook input") {
                     if let Some(p) = l.split("policy").nth(1) {
@@ -465,6 +481,55 @@ To                         Action      From
             }
         );
         assert!(fw.allows_port(443) && fw.allows_port(22) && !fw.allows_port(6379));
+    }
+
+    #[test]
+    fn ufw_blocks() {
+        // Active ufw: the verbose table is the kernel view, `show added` the editable list.
+        let fw = parse_firewall(
+            "backend ufw
+Status: active
+Default: deny (incoming), allow (outgoing), disabled (routed)
+
+To                         Action      From
+--                         ------      ----
+80,443/tcp (Nginx Full)    ALLOW IN    Anywhere
+2222/tcp                   LIMIT IN    Anywhere
+@@defaults
+DEFAULT_INPUT_POLICY=\"DROP\"
+@@added
+Added user rules (see 'ufw status' for running firewall):
+ufw allow 'Nginx Full'
+ufw limit 2222/tcp",
+        );
+        assert_eq!(fw.rules.len(), 2);
+        assert!(fw.allows_port(443) && fw.allows_port(2222));
+        let u = fw.manageable().unwrap();
+        assert!(u.active && u.incoming == "deny" && u.rules.len() == 2);
+        assert_eq!(u.rules[0].rule.as_ref().unwrap().to_text(), "Nginx Full");
+        // Inactive ufw next to the kernel's own (accept-all) iptables.
+        let fw = parse_firewall(
+            "backend iptables
+-P INPUT ACCEPT
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT
+@@ufw
+Status: inactive
+@@defaults
+DEFAULT_INPUT_POLICY=\"DROP\"
+@@added
+Added user rules (see 'ufw status' for running firewall):
+ufw allow 22/tcp",
+        );
+        assert!(fw.active && fw.accepts_all() && fw.rules.is_empty());
+        let u = fw.manageable().unwrap();
+        assert!(!u.active && u.incoming == "deny" && u.rules.len() == 1);
+        // No ufw at all: nothing to manage.
+        assert!(
+            parse_firewall("backend iptables\n-P INPUT DROP")
+                .manageable()
+                .is_none()
+        );
     }
 
     #[test]

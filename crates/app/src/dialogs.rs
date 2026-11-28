@@ -1107,6 +1107,10 @@ pub struct ConfirmAction {
     line: String,
     as_root: bool,
     opened: std::time::Instant,
+    /// Shown in red above the buttons (e.g. a firewall change that could cut off SSH).
+    warning: Option<String>,
+    /// Shown dim under the command.
+    note: Option<String>,
 }
 
 pub enum ConfirmOutcome {
@@ -1124,7 +1128,15 @@ impl ConfirmAction {
             line,
             as_root,
             opened: std::time::Instant::now(),
+            warning: None,
+            note: None,
         }
+    }
+
+    pub fn with_notes(mut self, warning: Option<String>, note: Option<String>) -> Self {
+        self.warning = warning;
+        self.note = note;
+        self
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> ConfirmOutcome {
@@ -1163,6 +1175,12 @@ impl ConfirmAction {
                         "The sudo password goes on the channel's stdin — never in the command.",
                     ));
                 }
+                if let Some(n) = &self.note {
+                    ui.add(egui::Label::new(w::dim(n)).wrap());
+                }
+                if let Some(wa) = &self.warning {
+                    warning_box(ui, wa);
+                }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(w::faint("Nothing else is sent."));
@@ -1182,6 +1200,308 @@ impl ConfirmAction {
                             || ui.input(|i| i.key_pressed(egui::Key::Escape))
                         {
                             out = ConfirmOutcome::Cancel;
+                        }
+                    });
+                });
+            },
+        );
+        out
+    }
+}
+
+/// A red-tinted box with a warning icon (lockout risk).
+fn warning_box(ui: &mut Ui, text: &str) {
+    egui::Frame::NONE
+        .fill(ERR_DIM)
+        .corner_radius(3)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new(ph::WARNING).color(ERR));
+                ui.add(egui::Label::new(RichText::new(text).color(ERR)).wrap());
+            });
+        });
+}
+
+// ─────────────────────────────── Firewall rule ───────────────────────────────
+
+/// What the rule dialog starts with (from a socket, an IP menu, the palette, or empty).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FwDraft {
+    pub verdict: sw_core::firewall::Verdict,
+    pub port: String,
+    /// `any`, `tcp` or `udp`.
+    pub proto: &'static str,
+    pub from: String,
+    pub comment: String,
+    /// Above the existing rules (`ufw prepend`).
+    pub first: bool,
+}
+
+impl Default for FwDraft {
+    fn default() -> Self {
+        Self {
+            verdict: sw_core::firewall::Verdict::Allow,
+            port: String::new(),
+            proto: "tcp",
+            from: String::new(),
+            comment: String::new(),
+            first: false,
+        }
+    }
+}
+
+impl FwDraft {
+    pub fn allow_port(port: u16, proto: &str) -> Self {
+        Self {
+            port: port.to_string(),
+            proto: if proto == "udp" { "udp" } else { "tcp" },
+            ..Self::default()
+        }
+    }
+
+    /// Deny everything from one address, above the allow rules so it takes effect.
+    pub fn block(ip: &str) -> Self {
+        Self {
+            verdict: sw_core::firewall::Verdict::Deny,
+            proto: "any",
+            from: ip.to_owned(),
+            first: true,
+            ..Self::default()
+        }
+    }
+
+    /// The rule, or what is wrong with the fields (in words for the dialog).
+    pub fn rule(&self) -> Result<sw_core::firewall::UfwRule, String> {
+        use sw_core::firewall::{UfwRule, is_valid_ports, normalize_net};
+        let mut r = UfwRule::new(self.verdict);
+        let port = self.port.trim();
+        if !port.is_empty() {
+            if !is_valid_ports(port) {
+                return Err("Port: a number (443), a list (80,443) or a range (6000:6007)".into());
+            }
+            r.to.port = Some(port.to_owned());
+        }
+        if matches!(self.proto, "tcp" | "udp") {
+            r.proto = Some(self.proto.to_owned());
+        }
+        let from = self.from.trim();
+        if !from.is_empty() && !from.eq_ignore_ascii_case("anywhere") && from != "any" {
+            r.from.addr = Some(normalize_net(from).ok_or(
+                "From: an IP address (203.0.113.5) or a network (10.0.0.0/24), or empty for anywhere",
+            )?);
+        }
+        if r.to.port.is_none() && r.from.addr.is_none() {
+            return Err("Give a port, a source address, or both".into());
+        }
+        let comment = self.comment.trim();
+        if !comment.is_empty() {
+            r.comment = Some(comment.to_owned());
+        }
+        r.validate()?;
+        Ok(r)
+    }
+
+    pub fn op(&self) -> Result<sw_core::firewall::FwOp, String> {
+        Ok(sw_core::firewall::FwOp::Add {
+            rule: self.rule()?,
+            first: self.first,
+        })
+    }
+}
+
+pub enum FwRuleOutcome {
+    None,
+    Cancel,
+    Run(sw_core::actions::Action),
+}
+
+/// Add a ufw rule (ui-spec §4.9): fields, then the exact command and any lockout warning,
+/// so the primary button runs it directly (non-negotiable 7 is met here, not in a second
+/// confirm dialog).
+pub struct FwRuleDialog {
+    pub draft: FwDraft,
+    opened: std::time::Instant,
+    focus: bool,
+}
+
+impl FwRuleDialog {
+    pub fn new(draft: FwDraft) -> Self {
+        Self {
+            draft,
+            opened: std::time::Instant::now(),
+            focus: true,
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, v: &crate::state::HostView) -> FwRuleOutcome {
+        use sw_core::firewall::Verdict;
+        let mut out = FwRuleOutcome::None;
+        let sudo = v
+            .info
+            .as_ref()
+            .map_or(sw_ssh::api::SudoMode::Unknown, |i| i.sudo);
+        let op = self.draft.op();
+        let action = op.clone().map(sw_core::actions::Action::firewall);
+        let line = action
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|a| sw_ssh::collector::action_line(a, sudo));
+        let warning = op.as_ref().ok().and_then(|o| v.fw_warning(o));
+        let note = op.as_ref().ok().and_then(|o| v.fw_note(o));
+        modal(
+            ctx,
+            "fw-rule",
+            &format!("Firewall rule — {}", v.name),
+            ph::WALL,
+            560.0,
+            |ui| {
+                let d = &mut self.draft;
+                let label_w = 70.0;
+                let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(vec2(label_w, 22.0), egui::Label::new(w::dim(label)));
+                        add(ui);
+                    });
+                };
+                row(ui, "Action", &mut |ui| {
+                    for vd in Verdict::ALL {
+                        let (fg, bg) = if vd.admits() {
+                            (OK, OK_DIM)
+                        } else {
+                            (ERR, ERR_DIM)
+                        };
+                        let tip = match vd {
+                            Verdict::Allow => "Let matching connections in",
+                            Verdict::Deny => "Drop them silently",
+                            Verdict::Reject => "Refuse them (the client is told at once)",
+                            Verdict::Limit => {
+                                "Allow, but refuse an address after 6 connections in 30 s (SSH brute force)"
+                            }
+                        };
+                        if w::toggle_chip(ui, vd.label(), d.verdict == vd, fg, bg, None)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            d.verdict = vd;
+                        }
+                    }
+                });
+                row(ui, "Port", &mut |ui| {
+                    let r = ui.add(
+                        TextEdit::singleline(&mut d.port)
+                            .hint_text("443 · 80,443 · 6000:6007 · empty = all")
+                            .desired_width(220.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if std::mem::take(&mut self.focus) {
+                        r.request_focus();
+                    }
+                    for p in ["tcp", "udp", "any"] {
+                        if w::toggle_chip(ui, p, d.proto == p, ACC, ACC_DIM, None).clicked() {
+                            d.proto = p;
+                        }
+                    }
+                });
+                row(ui, "From", &mut |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut d.from)
+                            .hint_text("Anywhere · 203.0.113.5 · 10.0.0.0/24")
+                            .desired_width(220.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if let Some(c) = v.ssh_link().client
+                        && ui
+                            .link(RichText::new("my address").size(11.0))
+                            .on_hover_text(format!("{c}, as the server sees this connection"))
+                            .clicked()
+                    {
+                        d.from = c.to_string();
+                    }
+                });
+                row(ui, "Comment", &mut |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut d.comment)
+                            .hint_text("optional")
+                            .desired_width(220.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(label_w + ui.spacing().item_spacing.x);
+                    ui.checkbox(&mut d.first, "Put it first")
+                        .on_hover_text("ufw prepend: above the existing rules");
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(label_w + ui.spacing().item_spacing.x);
+                    ui.add(
+                        egui::Label::new(w::faint(
+                            "ufw uses the first rule that matches. A deny for one address only \
+                             works above the rules that allow its ports.",
+                        ))
+                        .wrap(),
+                    );
+                });
+                ui.add_space(2.0);
+                match (&op, &line) {
+                    (Ok(o), Ok(l)) => {
+                        ui.label(w::dim("Runs on the server as root (sudo):"));
+                        egui::Frame::NONE
+                            .fill(BG0)
+                            .stroke(egui::Stroke::new(1.0, LINE2))
+                            .corner_radius(3)
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(w::mono(o.command().unwrap_or_default(), TX0))
+                                        .wrap(),
+                                );
+                            });
+                        ui.label(w::faint("Exact command line:"));
+                        ui.add(egui::Label::new(w::mono(l, TX2).size(11.0)).wrap());
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        // Untouched form: a hint, not an error.
+                        let blank = d.port.trim().is_empty() && d.from.trim().is_empty();
+                        let text = if blank {
+                            w::faint(e)
+                        } else {
+                            RichText::new(e).color(WARN)
+                        };
+                        ui.add(egui::Label::new(text).wrap());
+                    }
+                }
+                if let Some(n) = &note {
+                    ui.add(egui::Label::new(w::dim(n)).wrap());
+                }
+                if let Some(wa) = &warning {
+                    warning_box(ui, wa);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(w::faint("Nothing else is sent."));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ready = line.is_ok();
+                        let verb = op
+                            .as_ref()
+                            .map_or_else(|_| "Add rule".to_owned(), |o| o.verb());
+                        let fill = if warning.is_some() { ERR } else { ACC };
+                        let settled = self.opened.elapsed() > std::time::Duration::from_millis(250);
+                        let enter = settled && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let btn = ui.add_enabled(
+                            ready,
+                            egui::Button::new(RichText::new(&verb).color(BG0)).fill(fill),
+                        );
+                        if (btn.clicked() || (enter && ready))
+                            && let Ok(a) = &action
+                        {
+                            out = FwRuleOutcome::Run(a.clone());
+                        }
+                        if ui.button("Cancel").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            out = FwRuleOutcome::Cancel;
                         }
                     });
                 });
@@ -1296,7 +1616,7 @@ impl PortsDialog {
             "ports",
             &format!("Listening sockets — {}", v.name),
             ph::PLUGS,
-            760.0,
+            840.0,
             |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
@@ -1311,7 +1631,7 @@ impl PortsDialog {
                 });
                 let cols: [(&str, f32); 6] = [
                     ("PROTO", 52.0),
-                    ("ADDRESS", 170.0),
+                    ("ADDRESS", 150.0),
                     ("PORT", 60.0),
                     ("PROCESS", 150.0),
                     ("EXPOSURE", 90.0),
@@ -1365,6 +1685,19 @@ impl PortsDialog {
                             }
                             if ui.small_button("Who").on_hover_text("Sockets on this port, with processes").clicked() {
                                 out = Some(Request::Run(Action::WhoOnPort(l.port)));
+                            }
+                            // Public and not let in by ufw (blocked, or ufw still off): offer a rule.
+                            let fw_blocks = matches!(fw.map(|f| f.port_status(l.port)), Some(PortFirewall::Blocked));
+                            let ufw_off = v.ufw().is_some_and(|u| !u.active);
+                            if public
+                                && v.ufw().is_some()
+                                && (fw_blocks || ufw_off)
+                                && ui
+                                    .small_button(format!("{} Allow", ph::WALL))
+                                    .on_hover_text(format!("Add a ufw rule that lets {}/{} in…", l.port, l.proto))
+                                    .clicked()
+                            {
+                                out = Some(Request::FwRule(FwDraft::allow_port(l.port, &l.proto)));
                             }
                         });
                     }

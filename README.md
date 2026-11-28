@@ -14,7 +14,7 @@ Rust · egui · russh · alacritty_terminal. Windows, Linux and macOS clients; L
 - **System**: CPU, memory, disks (click a mount for its largest directories), network rates, listening ports, sessions.
 - **Watch**:
   - services you choose, live (systemd pushes state changes) or polled;
-  - firewall (ufw / nftables / iptables);
+  - firewall (ufw / nftables / iptables); with ufw you can add and delete allow / deny / limit rules, enable or disable it and block an IP, and SecureWire warns before a change that could lock SSH out;
   - fail2ban jails and failed logins over 24 h;
   - timers and cron.
 - **Logs**:
@@ -22,7 +22,7 @@ Rust · egui · russh · alacritty_terminal. Windows, Linux and macOS clients; L
   - level and regex filters, follow;
   - resumes where it left off after a reconnect.
 - **Traffic**: requests from nginx/apache access logs, top clients, status codes. Ban or unban an IP in one click.
-- **Actions with confirmation**: restart / stop / reload services, kill processes, ban and unban IPs. The dialog shows the exact command first.
+- **Actions with confirmation**: restart / stop / reload services, kill processes, ban and unban IPs, change firewall rules. The dialog shows the exact command first.
 - **One-click tunnels**: right-click a service or a port to reach it from your computer (MySQL, Redis, a web dashboard). It listens on `127.0.0.1` only and uses the same SSH connection.
 - **Command palette** (`Ctrl Shift P`), `~/.ssh/config` import, jump hosts (ProxyJump).
 - **Files** (`Ctrl Shift E`): browse the server; copy, cut, paste, rename, delete and create folders there (plain `cp`/`mv`/`rm` as your login user). Upload by picking files, dropping them on the window or pasting files copied in Explorer; download the selection to a folder you pick. Transfers use SCP on the same SSH connection (the server needs the `scp` binary, which OpenSSH provides).

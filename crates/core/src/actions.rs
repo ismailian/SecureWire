@@ -29,6 +29,8 @@ pub enum Action {
     WhoOnPort(u16),
     /// File browser operation (protocol §15); always runs as the login user.
     Files(crate::files::FsOp),
+    /// Firewall change through ufw (protocol §16); always as root. Boxed: a rule is large.
+    Firewall(Box<crate::firewall::FwOp>),
 }
 
 /// fail2ban jail names: letters, digits, `.`, `_`, `-` (1–64).
@@ -40,6 +42,10 @@ pub fn is_valid_jail(s: &str) -> bool {
 }
 
 impl Action {
+    pub fn firewall(op: crate::firewall::FwOp) -> Self {
+        Action::Firewall(Box::new(op))
+    }
+
     /// The exact command (without the sudo prefix) or why the arguments are refused.
     pub fn command(&self) -> Result<String, String> {
         let unit = |u: &str| {
@@ -64,6 +70,7 @@ impl Action {
         };
         Ok(match self {
             Action::Files(op) => op.command()?,
+            Action::Firewall(op) => op.command()?,
             Action::ServiceStart(u) => format!("systemctl start -- {}", unit(u)?),
             Action::ServiceStop(u) => format!("systemctl stop -- {}", unit(u)?),
             Action::ServiceRestart(u) => format!("systemctl restart -- {}", unit(u)?),
@@ -124,6 +131,7 @@ impl Action {
         let short = |u: &str| u.strip_suffix(".service").unwrap_or(u).to_owned();
         match self {
             Action::Files(op) => op.verb(),
+            Action::Firewall(op) => op.verb(),
             Action::ServiceStart(u) => format!("Start {}", short(u)),
             Action::ServiceStop(u) => format!("Stop {}", short(u)),
             Action::ServiceRestart(u) => format!("Restart {}", short(u)),
@@ -149,6 +157,7 @@ impl Action {
             | Action::ServiceReload(_) => Some(Section::Svc),
             Action::Ban { .. } | Action::Unban { .. } => Some(Section::F2b),
             Action::Kill { .. } => Some(Section::Ps),
+            Action::Firewall(_) => Some(Section::Fw),
             Action::LargestDirs(_) | Action::WhoOnPort(_) | Action::Files(_) => None,
         }
     }

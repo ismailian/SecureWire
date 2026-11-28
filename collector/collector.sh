@@ -7,11 +7,12 @@
 #   * everything is a function; the LAST line is the call to main
 #   * the fast tier (cpu, mem, net, dio) uses builtins only: no fork every tick
 #   * no secrets ever appear in argv or the environment
-#   * test hooks: SW_PROC (fake /proc root), SW_OS_RELEASE (fake os-release)
+#   * test hooks: SW_PROC (fake /proc root), SW_OS_RELEASE (fake os-release), SW_ETC (fake /etc for ufw)
 
 sw_init() {
     P=${SW_PROC:-/proc}
     OSREL=${SW_OS_RELEASE:-/etc/os-release}
+    ETC=${SW_ETC:-/etc}
     printf -v RS "\036"
     printf -v NL "\n"
     F=${2:-2}
@@ -38,6 +39,8 @@ sw_init() {
     ((NCPU1)) || NCPU1=1
     FORCE=0
     F2B_AT=
+    UFW_AT=
+    UFW=
     TIER[auth]=slow
     EVERY[auth]=300
     # who -u costs ~12 ms on a small VM; sessions change rarely (measured, protocol §5).
@@ -155,23 +158,51 @@ s_conns() {
     frame conns "$(ss -Htnp state established 2>/dev/null | head -n 300)" 1
 }
 
+# ufw is Python (~0.1 s CPU per call) and keeps its state in a few files, so read it again
+# only when one of them changed, on NOW (e.g. after a rule change), or every 10 minutes, as
+# for fail2ban (D-030). Sets UFW to `ufw status verbose`, then "@@defaults" + the policy
+# lines of /etc/default/ufw, then "@@added" + `ufw show added` (protocol §16).
+ufw_read() {
+    local now l st added d=
+    local files=("$ETC/ufw/user.rules" "$ETC/ufw/user6.rules" "$ETC/ufw/ufw.conf" "$ETC/default/ufw")
+    printf -v now "%(%s)T" -1
+    if [[ $FORCE != 1 && -n $UFW_AT && -n $UFW ]] && ((now - UFW_AT < 600)) &&
+        have find && [[ -z $(find "${files[@]}" -newermt "@$((UFW_AT - 1))" 2>/dev/null) ]]; then
+        return 0
+    fi
+    # ufw translates its output; the parser reads the English words.
+    st=$(LC_ALL=C sudo_run ufw status verbose 2>/dev/null) || { UFW=; return 1; }
+    added=$(LC_ALL=C sudo_run ufw show added 2>/dev/null)
+    if [[ -r $ETC/default/ufw ]]; then
+        while IFS= read -r l; do
+            case $l in DEFAULT_*_POLICY=*) d+=$l$NL ;; esac
+        done < "$ETC/default/ufw"
+    fi
+    UFW_AT=$now
+    UFW="$st$NL@@defaults$NL$d@@added$NL$added"
+}
+
 s_fw() {
     can_priv || { missing fw needs-sudo; return; }
-    local out ufw_out=
-    if have ufw && ufw_out=$(sudo_run ufw status verbose 2>/dev/null) && [[ $ufw_out == *"Status: active"* ]]; then
-        frame fw "backend ufw$NL$ufw_out" 1
-        return
+    local out u=
+    if have ufw && ufw_read; then
+        if [[ $UFW == "Status: active"* ]]; then
+            frame fw "backend ufw$NL$UFW" 1
+            return
+        fi
+        # Inactive: report what the kernel runs, plus ufw's rules for when it is enabled.
+        u="$NL@@ufw$NL$UFW"
     fi
     if have nft && out=$(sudo_run nft list ruleset 2>/dev/null) && [[ $out == *chain* ]]; then
-        frame fw "backend nftables$NL$out" 1
+        frame fw "backend nftables$NL$out$u" 1
         return
     fi
     if have iptables && out=$(sudo_run iptables -S 2>/dev/null) && [[ -n $out ]]; then
-        frame fw "backend iptables$NL$out" 1
+        frame fw "backend iptables$NL$out$u" 1
         return
     fi
-    if [[ -n $ufw_out ]]; then
-        frame fw "backend ufw$NL$ufw_out" 1
+    if [[ -n $u ]]; then
+        frame fw "backend ufw$NL$UFW" 1
         return
     fi
     # Tools missing, or sudo refused.

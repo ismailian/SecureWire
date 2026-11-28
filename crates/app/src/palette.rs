@@ -23,6 +23,8 @@ pub struct PaletteCtx {
     pub log_sources: Vec<String>,
     pub default_jail: Option<String>,
     pub connected: bool,
+    /// ufw rules can be edited on the active host.
+    pub ufw: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +60,8 @@ enum Param {
     WhoOnPort,
     TailFile,
     Tunnel,
+    FwAllow,
+    FwBlock,
 }
 
 impl Param {
@@ -71,6 +75,10 @@ impl Param {
             Param::WhoOnPort => "Port number",
             Param::TailFile => "File to follow (absolute path)",
             Param::Tunnel => "Server port to forward to 127.0.0.1 on this computer",
+            Param::FwAllow => {
+                "Port, optionally /tcp or /udp and \"from <address>\" (3306/tcp from 10.0.0.0/24)"
+            }
+            Param::FwBlock => "IP address to deny everything from",
         }
     }
 
@@ -139,6 +147,35 @@ impl Param {
                     port,
                     label: format!("port {port}"),
                 }))
+            }
+            // Opens the rule dialog filled in: it shows the exact command before anything runs.
+            Param::FwAllow => {
+                let (target, from) = match s.split_once(" from ") {
+                    Some((t, f)) => (t.trim(), f.trim()),
+                    None => (s, ""),
+                };
+                let (port, proto) = match target.split_once('/') {
+                    Some((p, pr @ ("tcp" | "udp"))) => (p, pr),
+                    Some((_, pr)) => return Err(format!("Protocol must be tcp or udp, not {pr}")),
+                    None => (target, "tcp"),
+                };
+                let d = crate::dialogs::FwDraft {
+                    port: port.to_owned(),
+                    proto: if proto == "udp" { "udp" } else { "tcp" },
+                    from: from.to_owned(),
+                    ..Default::default()
+                };
+                d.rule()?;
+                Ok(Pick::Host(Request::FwRule(d)))
+            }
+            Param::FwBlock => {
+                let op = crate::dialogs::FwDraft::block(s)
+                    .op()
+                    .map_err(|_| format!("Not an IP address: {s}"))?;
+                if s.contains('/') {
+                    return Err(format!("One address, not a network: {s}"));
+                }
+                Ok(Pick::Host(Request::Run(Action::firewall(op))))
             }
             Param::TailFile => {
                 if !is_valid_path(s) {
@@ -249,6 +286,28 @@ fn items(c: &PaletteCtx) -> Vec<Item> {
             Param::Tunnel,
             "",
         ));
+        if c.ufw {
+            v.push(now(
+                ph::WALL,
+                "Firewall: add a rule…".into(),
+                "ufw",
+                Pick::Host(Request::FwRule(crate::dialogs::FwDraft::default())),
+            ));
+            v.push(ask(
+                ph::WALL,
+                "Firewall: allow a port…",
+                "ufw",
+                Param::FwAllow,
+                "",
+            ));
+            v.push(ask(
+                ph::PROHIBIT,
+                "Firewall: block an IP…",
+                "ufw",
+                Param::FwBlock,
+                "",
+            ));
+        }
         v.push(now(
             ph::PLUGS,
             "All listening sockets…".into(),
@@ -587,5 +646,30 @@ mod tests {
             panic!()
         };
         assert_eq!(cmd, "tail -F -n 200 -- '/var/log/a b.log'");
+    }
+
+    #[test]
+    fn firewall_params() {
+        let Pick::Host(Request::FwRule(d)) = Param::FwAllow
+            .build("3306/tcp from 10.0.0.0/24", None)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (d.port.as_str(), d.proto, d.from.as_str()),
+            ("3306", "tcp", "10.0.0.0/24")
+        );
+        assert!(Param::FwAllow.build("443/icmp", None).is_err());
+        assert!(Param::FwAllow.build("443; reboot", None).is_err());
+        assert!(Param::FwAllow.build("22 from 1.2.3.4; id", None).is_err());
+        let Pick::Host(Request::Run(Action::Firewall(op))) =
+            Param::FwBlock.build("203.0.113.5", None).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(op.command().unwrap(), "ufw prepend deny from '203.0.113.5'");
+        assert!(Param::FwBlock.build("$(reboot)", None).is_err());
+        assert!(Param::FwBlock.build("10.0.0.0/8", None).is_err());
     }
 }

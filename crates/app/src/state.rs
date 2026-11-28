@@ -154,6 +154,89 @@ impl TunnelView {
 }
 
 impl HostView {
+    /// ufw on this host, when its rules can be edited from the app.
+    pub fn ufw(&self) -> Option<&sw_core::firewall::Ufw> {
+        self.firewall.as_ref().and_then(|f| f.manageable())
+    }
+
+    /// This SSH connection as the server sees it, for the firewall's lockout check.
+    pub fn ssh_link(&self) -> sw_core::firewall::SshLink {
+        let dialled = self.info.as_ref().map_or(22, |i| i.port);
+        match &self.probe {
+            Some(p) => p.ssh_link(dialled),
+            None => sw_core::firewall::SshLink {
+                port: dialled,
+                client: None,
+                server: None,
+            },
+        }
+    }
+
+    /// `Enable ufw`, allowing SSH first when no rule surely lets it in.
+    pub fn fw_enable_op(&self) -> sw_core::firewall::FwOp {
+        use sw_core::firewall::FwOp;
+        let link = self.ssh_link();
+        let plain = FwOp::Enable { allow_ssh: None };
+        match self.ufw() {
+            Some(u) if u.admits_ssh_after(&plain, &link) => plain,
+            _ => FwOp::Enable {
+                allow_ssh: Some(link.port),
+            },
+        }
+    }
+
+    /// Why this firewall change could cut off SSH (shown in red before it runs).
+    pub fn fw_warning(&self, op: &sw_core::firewall::FwOp) -> Option<String> {
+        use sw_core::firewall::FwOp;
+        let u = self.ufw()?;
+        let link = self.ssh_link();
+        let from = link
+            .client
+            .map_or_else(|| "this computer".to_owned(), |c| c.to_string());
+        let port = link.port;
+        match op {
+            FwOp::Enable { .. } if !u.admits_ssh_after(op, &link) => Some(format!(
+                "SecureWire can't tell whether ufw would let SSH in from {from} to port {port}. \
+                 Check the rules first: if it doesn't, reconnecting will fail."
+            )),
+            FwOp::Enable { .. } | FwOp::Disable => None,
+            _ if !u.active => None,
+            _ if u.admits_ssh(&link) && !u.admits_ssh_after(op, &link) => Some(format!(
+                "After this, ufw may refuse new SSH connections from {from} to port {port}. \
+                 This session stays open, but reconnecting (SecureWire's too) could fail."
+            )),
+            _ => None,
+        }
+    }
+
+    /// Context for a firewall change (shown dim before it runs).
+    pub fn fw_note(&self, op: &sw_core::firewall::FwOp) -> Option<String> {
+        use sw_core::firewall::FwOp;
+        let u = self.ufw()?;
+        match op {
+            FwOp::Enable { allow_ssh: Some(p) } => Some(format!(
+                "No rule surely lets SSH in, so {p}/tcp is allowed first. Then ufw applies its \
+                 rules, and its default policy ({} incoming) to everything else.",
+                if u.incoming.is_empty() {
+                    "deny"
+                } else {
+                    &u.incoming
+                }
+            )),
+            FwOp::Enable { allow_ssh: None } => Some(format!(
+                "ufw then applies its rules, and its default policy ({} incoming) to everything else.",
+                if u.incoming.is_empty() {
+                    "deny"
+                } else {
+                    &u.incoming
+                }
+            )),
+            FwOp::Disable => Some("Every port is reachable again until ufw is enabled.".into()),
+            _ if !u.active => Some("ufw is off: the change applies once ufw is enabled.".into()),
+            _ => None,
+        }
+    }
+
     /// Jail for "Ban IP": `sshd` when present, else the first reported.
     pub fn default_jail(&self) -> Option<&str> {
         self.jails
@@ -463,6 +546,11 @@ pub enum Request {
     CloseTunnel(u64),
     /// The "All ports" table.
     OpenPorts,
+    /// Open the firewall rule dialog with these values (protocol §16).
+    FwRule(crate::dialogs::FwDraft),
+    /// Run without the confirm dialog: the dialog that asked for it already showed the
+    /// exact command and any lockout warning (the firewall rule dialog).
+    RunShown(sw_core::actions::Action),
 }
 
 pub struct HostUi {
