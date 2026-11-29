@@ -3,7 +3,7 @@
 Each release's bullet lines become the "What's new" list in the app's update dialog
 (`packaging/latest-json.py` → `site/releases/latest.json`). Keep them short.
 
-## 1.2.0 — 2026-11-28
+## 1.2.0 — 2026-11-29
 
 - Manage the firewall (ufw): allow, deny, reject or rate-limit a port or an address, delete rules, enable or disable ufw, and pick the default for incoming connections.
 - Block or unblock an IP in the firewall from the Traffic, Logs and Connections menus; allow a blocked port from the Listening sockets table.
