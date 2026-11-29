@@ -783,6 +783,19 @@ impl Ufw {
 
     /// The same check after `op` ran.
     pub fn admits_ssh_after(&self, op: &FwOp, ssh: &SshLink) -> bool {
+        let (rules, incoming) = self.after(op);
+        self.fully_parsed() && ssh_admitted(&rules, &incoming, ssh)
+    }
+
+    /// `op` turns "the rules we can read let SSH in" into "they don't". Unparsed lines are
+    /// ignored here, so a host with one odd rule still gets the lockout warning.
+    pub fn cuts_ssh(&self, op: &FwOp, ssh: &SshLink) -> bool {
+        let (rules, incoming) = self.after(op);
+        ssh_admitted(self.parsed(), &self.incoming, ssh) && !ssh_admitted(&rules, &incoming, ssh)
+    }
+
+    /// The parsed rules and default incoming policy once `op` ran.
+    fn after(&self, op: &FwOp) -> (Vec<UfwRule>, String) {
         let mut rules: Vec<UfwRule> = self.parsed().cloned().collect();
         let mut incoming = self.incoming.clone();
         match op {
@@ -806,7 +819,7 @@ impl Ufw {
             }
             FwOp::Enable { allow_ssh: None } | FwOp::Disable => {}
         }
-        self.fully_parsed() && ssh_admitted(&rules, &incoming, ssh)
+        (rules, incoming)
     }
 
     /// Parse the collector's ufw block: `ufw status verbose`, then `@@defaults` (the
@@ -1224,6 +1237,9 @@ ufw allow from 10.3.0.1 proto gre";
             Ufw::parse_block("Status: active\n@@added\nufw allow 22/tcp\nufw weird thing".lines());
         assert_eq!(u3.rules.len(), 2);
         assert!(u3.rules[1].rule.is_none() && !u3.admits_ssh(&ssh));
+        // …but deleting the SSH rule there still counts as cutting SSH off.
+        assert!(u3.cuts_ssh(&FwOp::Delete(allow22.clone()), &ssh));
+        assert!(!u3.cuts_ssh(&FwOp::DefaultIncoming(Verdict::Reject), &ssh));
     }
 
     #[test]

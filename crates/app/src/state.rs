@@ -201,7 +201,7 @@ impl HostView {
             )),
             FwOp::Enable { .. } | FwOp::Disable => None,
             _ if !u.active => None,
-            _ if u.admits_ssh(&link) && !u.admits_ssh_after(op, &link) => Some(format!(
+            _ if u.cuts_ssh(op, &link) => Some(format!(
                 "After this, ufw may refuse new SSH connections from {from} to port {port}. \
                  This session stays open, but reconnecting (SecureWire's too) could fail."
             )),
