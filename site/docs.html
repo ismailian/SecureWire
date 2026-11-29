@@ -67,7 +67,7 @@
       <thead><tr><th>System</th><th>Package</th><th>Notes</th></tr></thead>
       <tbody>
         <tr><td>Windows 10/11 (x64)</td><td>Installer (<code>…-setup.exe</code>) or portable <code>.zip</code></td><td>The installer is per-user and needs no admin rights. Choose "all users" in it if you prefer. SmartScreen may warn because the app isn't code-signed yet: click <em>More info → Run anyway</em>.</td></tr>
-        <tr><td>Debian, Ubuntu, Mint</td><td><code>.deb</code></td><td><code>sudo apt install ./securewire_1.1.1-1_amd64.deb</code></td></tr>
+        <tr><td>Debian, Ubuntu, Mint</td><td><code>.deb</code></td><td><code>sudo apt install ./securewire_1.2.0-1_amd64.deb</code></td></tr>
         <tr><td>Any Linux (x86_64)</td><td><code>.AppImage</code> or <code>.tar.gz</code></td><td><code>chmod +x securewire-*.AppImage</code>, then run it. Needs OpenGL and X11 or Wayland.</td></tr>
         <tr><td>macOS 11+ (Apple silicon)</td><td><code>.dmg</code> or <code>.tar.gz</code></td><td>Drag SecureWire to Applications. The app isn't notarized yet, so open it the first time with <em>right-click → Open</em>.</td></tr>
       </tbody>
@@ -136,6 +136,7 @@ deploy ALL=(root) NOPASSWD: /usr/bin/bash</code></pre>
     <ul>
       <li>show only that client's requests, or the log lines that mention it;</li>
       <li>ban or unban it with fail2ban;</li>
+      <li>block or unblock it in the firewall (ufw);</li>
       <li>copy it.</li>
     </ul>
 
@@ -147,6 +148,8 @@ deploy ALL=(root) NOPASSWD: /usr/bin/bash</code></pre>
         <tr><td>Restart / reload / stop / start a service</td><td>Service menu, alerts, command palette</td></tr>
         <tr><td>Kill a process (TERM, or KILL)</td><td>Processes tab</td></tr>
         <tr><td>Ban / unban an IP with fail2ban</td><td>Any IP menu, Security section, palette</td></tr>
+        <tr><td>Add / delete a ufw rule (allow, deny, reject, limit), enable / disable ufw, default incoming policy</td><td>Firewall section, Listening sockets, palette</td></tr>
+        <tr><td>Block / unblock an IP in ufw</td><td>Any IP menu, palette</td></tr>
         <tr><td>Largest directories under a path</td><td>Click a disk, alerts, palette (read-only)</td></tr>
         <tr><td>Who's using a port</td><td>Listening sockets, palette (read-only)</td></tr>
       </tbody>
