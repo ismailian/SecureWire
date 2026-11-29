@@ -51,6 +51,7 @@ struct HostEntry {
     confirm: Option<ConfirmAction>,
     output: Option<ActionOutput>,
     ports: crate::dialogs::PortsDialog,
+    fw_rule: Option<crate::dialogs::FwRuleDialog>,
     /// Actions sent and not answered yet, by id.
     pending: HashMap<u64, Action>,
     /// The Files tab (opened on demand) and whether it is the visible central tab.
@@ -250,6 +251,7 @@ impl SecureWireApp {
             confirm: None,
             output: None,
             ports: Default::default(),
+            fw_rule: None,
             pending: HashMap::new(),
             files: None,
             files_active: false,
@@ -458,6 +460,19 @@ impl SecureWireApp {
                             self.toast =
                                 Some((format!("{} {verb}: {msg}", ph::WARNING), Instant::now()));
                         }
+                        continue;
+                    }
+                    if ok && matches!(action, Action::Firewall(_)) {
+                        // ufw answers in one line ("Rules updated", "Rule deleted",
+                        // "Could not delete non-existent rule"); the section refreshes itself.
+                        let last = output
+                            .lines()
+                            .map(str::trim)
+                            .rfind(|l| !l.is_empty())
+                            .map(sanitize)
+                            .unwrap_or_else(|| "done".into());
+                        self.toast =
+                            Some((format!("{} {verb}: {last}", ph::CHECK), Instant::now()));
                         continue;
                     }
                     if ok && action.destructive() && output.trim().is_empty() {
@@ -681,6 +696,17 @@ impl SecureWireApp {
             }
             return;
         }
+        if let Some(d) = &mut h.fw_rule {
+            match d.show(ctx, &h.view) {
+                crate::dialogs::FwRuleOutcome::Run(a) => {
+                    h.fw_rule = None;
+                    self.request(Request::RunShown(a));
+                }
+                crate::dialogs::FwRuleOutcome::Cancel => h.fw_rule = None,
+                crate::dialogs::FwRuleOutcome::None => {}
+            }
+            return;
+        }
         if let Some(o) = &mut h.output
             && !o.show(ctx)
         {
@@ -855,11 +881,40 @@ impl SecureWireApp {
                     Ok(line) if a.destructive() => {
                         let as_root =
                             !matches!(sudo, SudoMode::None | SudoMode::Unknown) && !a.as_user();
-                        h.confirm = Some(ConfirmAction::new(a, &h.view.name, line, as_root));
+                        let (warning, note) = match &a {
+                            Action::Firewall(op) => (h.view.fw_warning(op), h.view.fw_note(op)),
+                            _ => (None, None),
+                        };
+                        h.confirm = Some(
+                            ConfirmAction::new(a, &h.view.name, line, as_root)
+                                .with_notes(warning, note),
+                        );
                     }
                     Ok(_) => self.send_action(idx, a),
                 }
             }
+            Request::RunShown(a) => {
+                let sudo = h.view.info.as_ref().map_or(SudoMode::Unknown, |i| i.sudo);
+                match sw_ssh::collector::action_line(&a, sudo) {
+                    Err(e) => msg = Some(e),
+                    Ok(_) => self.send_action(idx, a),
+                }
+            }
+            Request::FwRule(d) => match (&h.view.firewall, h.view.ufw()) {
+                (_, Some(_)) => h.fw_rule = Some(crate::dialogs::FwRuleDialog::new(d)),
+                (Some(f), None) if !f.backend.is_empty() => {
+                    msg = Some(format!(
+                        "Rules are changed through ufw; this host runs {} without it",
+                        f.backend
+                    ));
+                }
+                _ => {
+                    msg = Some(
+                        "The firewall hasn't been read yet (it needs sudo — see the status bar)"
+                            .into(),
+                    );
+                }
+            },
             Request::OpenPorts => h.ports.open = true,
             Request::Tunnel { host, port, label } => {
                 if let Some(t) = h
@@ -976,6 +1031,7 @@ impl SecureWireApp {
             }),
             default_jail: h.and_then(|h| h.view.default_jail().map(str::to_owned)),
             connected: h.is_some(),
+            ufw: h.is_some_and(|h| h.view.ufw().is_some()),
         };
         let Some(pick) = self.cmd_palette.show(ctx, &pctx) else {
             return;
@@ -1273,6 +1329,7 @@ impl eframe::App for SecureWireApp {
             || h.sudo_prompt.is_some()
             || h.confirm.is_some()
             || h.ports.open
+            || h.fw_rule.is_some()
             || self.cmd_palette.open;
         let files_modal = h.files.as_ref().is_some_and(|f| f.has_modal());
         let mut files_out = Vec::new();
@@ -1408,6 +1465,7 @@ impl SecureWireApp {
                     || h.sudo_prompt.is_some()
                     || h.auth_prompt.is_some()
                     || h.confirm.is_some()
+                    || h.fw_rule.is_some()
                     || h.files.as_ref().is_some_and(|f| f.has_modal())
             });
         if self.updater.show(ui.ctx(), busy) {

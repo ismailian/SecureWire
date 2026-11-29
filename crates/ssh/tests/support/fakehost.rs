@@ -56,7 +56,14 @@ impl FakeHost {
             .as_nanos();
         let dir =
             std::env::temp_dir().join(format!("sw-fakehost-{tag}-{}-{nanos}", std::process::id()));
-        for d in ["proc/net", "proc/sys/kernel", "bin", "log/nginx"] {
+        for d in [
+            "proc/net",
+            "proc/sys/kernel",
+            "bin",
+            "log/nginx",
+            "etc/ufw",
+            "etc/default",
+        ] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         let h = Self {
@@ -91,6 +98,7 @@ impl FakeHost {
             ("SW_PROC".into(), slash(&self.dir.join("proc"))),
             ("SW_OS_RELEASE".into(), slash(&self.dir.join("os-release"))),
             ("SW_LOG_ROOT".into(), posix(&self.dir.join("log"))),
+            ("SW_ETC".into(), posix(&self.dir.join("etc"))),
             ("PATH".into(), path),
         ]
     }
@@ -110,6 +118,13 @@ worker started
             "log/nginx/error.log",
             "2026/11/12 13:05:01 [error] 1123#1123: upstream timed out
 ",
+        );
+        self.write("etc/ufw/added", "ufw allow 22/tcp\nufw allow 80,443/tcp\n");
+        self.write("etc/ufw/ufw.conf", "ENABLED=yes\nLOGLEVEL=low\n");
+        self.write("etc/ufw/user.rules", "");
+        self.write(
+            "etc/default/ufw",
+            "IPV6=yes\nDEFAULT_INPUT_POLICY=\"DROP\"\nDEFAULT_OUTPUT_POLICY=\"ACCEPT\"\n",
         );
         self.write("proc/sys/kernel/hostname", "fake-vps\n");
         self.write("proc/sys/kernel/osrelease", "6.8.0-49-generic\n");
@@ -280,20 +295,61 @@ exec "$@""#
     echo "tcp   LISTEN 0      511        0.0.0.0:6379      0.0.0.0:*" ;;
 esac"#,
         );
+        // A small stateful ufw: rules in $SW_ETC/ufw/added (one `ufw …` line each), the
+        // enabled flag in ufw.conf, the policy in default/ufw. Every change is logged with
+        // the user it ran as, and touches user.rules (the collector re-reads on change).
         stub(
             "ufw",
-            r#"[ "$1 $2" = "status verbose" ] || exit 1
-cat <<'X'
-Status: active
-Logging: on (low)
-Default: deny (incoming), allow (outgoing), disabled (routed)
-New profiles: skip
-
-To                         Action      From
---                         ------      ----
-22/tcp                     ALLOW IN    Anywhere
-80,443/tcp                 ALLOW IN    Anywhere
-X"#,
+            r#"E=$SW_ETC/ufw; A=$E/added; C=$E/ufw.conf; D=$SW_ETC/default/ufw
+[ -f "$A" ] || : > "$A"
+changed() { : > "$E/user.rules"; echo "${SW_AS:-user} ufw $*" >> "$SW_ETC/../ufw.log"; }
+case "$1" in
+  status)
+    echo x >> "$SW_ETC/../ufw.reads"
+    if grep -q ENABLED=yes "$C"; then
+      pol=$(sed -n 's/^DEFAULT_INPUT_POLICY="\(.*\)"/\1/p' "$D" | tr A-Z a-z)
+      [ "$pol" = drop ] && pol=deny; [ "$pol" = accept ] && pol=allow
+      echo "Status: active"; echo "Logging: on (low)"
+      echo "Default: $pol (incoming), allow (outgoing), disabled (routed)"
+      echo "New profiles: skip"; echo
+      echo "To                         Action      From"
+      echo "--                         ------      ----"
+      awk '$1 == "ufw" && NF == 3 { printf "%-26s %s IN    Anywhere\n", $3, toupper($2) }' "$A"
+    else
+      echo "Status: inactive"
+    fi ;;
+  show)
+    echo "Added user rules (see 'ufw status' for running firewall):"
+    if [ -s "$A" ]; then cat "$A"; else echo "(None)"; fi ;;
+  allow|deny|reject|limit)
+    if grep -qxF "ufw $*" "$A"; then echo "Skipping adding existing rule"; exit 0; fi
+    echo "ufw $*" >> "$A"; changed "$@"; echo "Rules updated" ;;
+  prepend)
+    shift; { echo "ufw $*"; cat "$A"; } > "$A.new" && mv "$A.new" "$A"; changed prepend "$@"; echo "Rules updated" ;;
+  delete)
+    shift
+    if grep -qxF "ufw $*" "$A"; then
+      grep -vxF "ufw $*" "$A" > "$A.new"; mv "$A.new" "$A"; changed delete "$@"; echo "Rule deleted"
+    else
+      echo "Could not delete non-existent rule"
+    fi ;;
+  --force)
+    [ "$2" = enable ] || exit 1
+    sed -i 's/ENABLED=.*/ENABLED=yes/' "$C"; changed enable; echo "Firewall is active and enabled on system startup" ;;
+  disable)
+    sed -i 's/ENABLED=.*/ENABLED=no/' "$C"; changed disable; echo "Firewall stopped and disabled on system startup" ;;
+  default)
+    p=$(echo "$2" | sed 's/deny/DROP/; s/allow/ACCEPT/; s/reject/REJECT/')
+    sed -i "s/^DEFAULT_INPUT_POLICY=.*/DEFAULT_INPUT_POLICY=\"$p\"/" "$D"; changed default "$2" "$3"
+    echo "Default incoming policy changed to '$2'" ;;
+  *) echo "ERROR: Invalid syntax"; exit 1 ;;
+esac"#,
+        );
+        // Kernel firewall when ufw is off: nothing in nftables, accept-all iptables.
+        stub("nft", "exit 1");
+        stub(
+            "iptables",
+            r#"printf -- "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n""#,
         );
         stub(
             "fail2ban-client",
@@ -325,6 +381,26 @@ impl FakeHost {
             .open(self.dir.join("log").join(rel))
             .unwrap();
         writeln!(f, "{line}").unwrap();
+    }
+
+    /// Run a shell command on the fake host (as an admin would in a terminal).
+    pub fn run(&self, cmd: &str) -> String {
+        let out = std::process::Command::new(&self.bash)
+            .args(["-c", cmd])
+            .envs(self.env())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// How often `ufw status` ran (each is a Python start on a real host).
+    pub fn ufw_reads(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("ufw.reads")).map_or(0, |s| s.lines().count())
+    }
+
+    /// ufw changes made on this host: `<user> ufw <args>` per line.
+    pub fn ufw_log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("ufw.log")).unwrap_or_default()
     }
 
     /// The path the remote shell uses for a fake log file.

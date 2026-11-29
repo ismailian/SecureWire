@@ -241,29 +241,53 @@ fn policy_color(p: &str) -> egui::Color32 {
     }
 }
 
+fn verdict_color(action: &str) -> egui::Color32 {
+    let head = action.get(..5).unwrap_or(action);
+    if head.eq_ignore_ascii_case("allow")
+        || head.eq_ignore_ascii_case("limit")
+        || action.eq_ignore_ascii_case("accept")
+    {
+        OK
+    } else {
+        ERR
+    }
+}
+
 fn firewall(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
     let mut is_open = open(hu, "firewall");
+    let reqs = std::cell::RefCell::new(Vec::new());
+    let ufw = v.ufw();
     section(
         ui,
         &mut is_open,
         ph::WALL,
         "Firewall",
-        |ui| match (&v.firewall, v.section_errors.get(&Section::Fw)) {
-            (Some(f), _) if f.active && f.accepts_all() => {
-                w::badge(ui, &format!("{} · accepts all", f.backend), WARN, WARN_DIM)
-                    .on_hover_text("Active, but the default incoming policy accepts everything");
+        |ui| {
+            if ufw.is_some()
+                && w::icon_button(ui, ph::PLUS, "Add a firewall rule…", false).clicked()
+            {
+                reqs.borrow_mut()
+                    .push(Request::FwRule(crate::dialogs::FwDraft::default()));
             }
-            (Some(f), _) if f.active => {
-                w::badge(ui, &format!("{} active", f.backend), OK, OK_DIM);
-            }
-            (Some(f), _) => {
-                w::badge(ui, &format!("{} inactive", f.backend), WARN, WARN_DIM);
-            }
-            (None, Some(c)) if c == "needs-sudo" => {
-                w::badge(ui, "needs sudo", WARN, WARN_DIM);
-            }
-            _ => {
-                ui.label(w::meta("—"));
+            match (&v.firewall, v.section_errors.get(&Section::Fw)) {
+                (Some(f), _) if f.active && f.accepts_all() => {
+                    w::badge(ui, &format!("{} · accepts all", f.backend), WARN, WARN_DIM)
+                        .on_hover_text(
+                            "Active, but the default incoming policy accepts everything",
+                        );
+                }
+                (Some(f), _) if f.active => {
+                    w::badge(ui, &format!("{} active", f.backend), OK, OK_DIM);
+                }
+                (Some(f), _) => {
+                    w::badge(ui, &format!("{} inactive", f.backend), WARN, WARN_DIM);
+                }
+                (None, Some(c)) if c == "needs-sudo" => {
+                    w::badge(ui, "needs sudo", WARN, WARN_DIM);
+                }
+                _ => {
+                    ui.label(w::meta("—"));
+                }
             }
         },
         |ui| {
@@ -275,6 +299,7 @@ fn firewall(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
                 return;
             };
             ui.spacing_mut().item_spacing.y = 3.0;
+            let ufw_active = ufw.is_some_and(|u| u.active);
             for (k, val) in [
                 ("Incoming", &f.incoming),
                 ("Outgoing", &f.outgoing),
@@ -286,49 +311,203 @@ fn firewall(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
                 ui.horizontal(|ui| {
                     ui.label(w::dim(k));
                     right(ui, |ui| {
-                        ui.label(RichText::new(val.as_str()).color(policy_color(val)))
-                    });
+                        let text = RichText::new(val.as_str()).color(policy_color(val));
+                        if k == "Incoming" && ufw_active {
+                            let r = ui
+                                .add(egui::Label::new(text).sense(Sense::click()))
+                                .on_hover_text("Change ufw's default for incoming connections");
+                            policy_menu(&r, val, &mut reqs.borrow_mut());
+                        } else {
+                            ui.label(text);
+                        }
+                    })
                 });
             }
             ui.add_space(4.0);
-            if f.rules.is_empty() {
-                ui.label(w::faint("No rules."));
-            } else {
-                egui::Grid::new("fw-rules")
-                    .num_columns(3)
-                    .spacing(vec2(10.0, 2.0))
-                    .show(ui, |ui| {
-                        for h in ["To", "Action", "From"] {
-                            ui.label(w::faint(h));
-                        }
-                        ui.end_row();
-                        for r in f.rules.iter().take(40) {
-                            ui.label(w::mono(&r.to, TX1));
-                            let c = if r.action.to_ascii_uppercase().contains("ALLOW")
-                                || r.action == "ACCEPT"
-                                || r.action == "accept"
-                            {
-                                OK
-                            } else {
-                                ERR
-                            };
-                            ui.label(w::mono(&r.action, c));
-                            ui.label(w::mono(&r.from, TX2));
-                            ui.end_row();
-                        }
-                    });
-                if f.rules.len() > 40 {
-                    ui.label(w::faint(format!("… {} more rules", f.rules.len() - 40)));
+            match ufw {
+                Some(u) => ufw_rules(ui, v, f, u, &mut reqs.borrow_mut()),
+                None => {
+                    kernel_rules(ui, f);
+                    ui.add_space(2.0);
+                    let why = if f.backend == "ufw" {
+                        "Read-only: this ufw can't list its rules for editing (ufw show added)."
+                    } else {
+                        "Read-only: SecureWire changes rules through ufw, which isn't installed here."
+                    };
+                    ui.add(egui::Label::new(w::faint(why)).wrap());
                 }
             }
             ui.add_space(4.0);
             let age = v
                 .age_s(Section::Fw)
                 .map_or(String::new(), |a| format!(" · read {a:.0}s ago"));
-            ui.label(w::faint(format!("Read via sudo · every 60s{age}")));
+            let how = if ufw.is_some() {
+                "ufw via sudo · re-read when its rules change"
+            } else {
+                "Read via sudo · every 60s"
+            };
+            ui.label(w::faint(format!("{how}{age}")));
         },
     );
     hu.open.insert("firewall", is_open);
+    hu.requests.extend(reqs.into_inner());
+}
+
+/// Rules the kernel enforces (nftables / iptables, or ufw's table when it can't be edited).
+fn kernel_rules(ui: &mut Ui, f: &sw_core::model::Firewall) {
+    if f.rules.is_empty() {
+        ui.label(w::faint("No rules."));
+        return;
+    }
+    egui::Grid::new("fw-rules")
+        .num_columns(3)
+        .spacing(vec2(10.0, 2.0))
+        .show(ui, |ui| {
+            for h in ["To", "Action", "From"] {
+                ui.label(w::faint(h));
+            }
+            ui.end_row();
+            for r in f.rules.iter().take(40) {
+                ui.label(w::mono(&r.to, TX1));
+                ui.label(w::mono(&r.action, verdict_color(&r.action)));
+                ui.label(w::mono(&r.from, TX2));
+                ui.end_row();
+            }
+        });
+    if f.rules.len() > 40 {
+        ui.label(w::faint(format!("… {} more rules", f.rules.len() - 40)));
+    }
+}
+
+/// ufw's own rules, in the order it checks them, each with a delete button; enable/disable.
+fn ufw_rules(
+    ui: &mut Ui,
+    v: &HostView,
+    f: &sw_core::model::Firewall,
+    u: &sw_core::firewall::Ufw,
+    reqs: &mut Vec<Request>,
+) {
+    use sw_core::firewall::FwOp;
+    if !u.active {
+        ui.horizontal_wrapped(|ui| {
+            w::dot(ui, WARN);
+            let now = if f.backend == "ufw" {
+                "Nothing filters incoming connections now.".to_owned()
+            } else {
+                format!("The kernel runs {} rules now.", f.backend)
+            };
+            ui.label(w::dim(format!("ufw is installed but off. {now}")));
+        });
+        if f.backend != "ufw" && !f.rules.is_empty() {
+            kernel_rules(ui, f);
+            ui.add_space(4.0);
+        }
+    }
+    let header = if u.active {
+        "RULES · first match wins"
+    } else {
+        "UFW RULES · applied once enabled"
+    };
+    ui.label(w::faint(header));
+    if u.rules.is_empty() {
+        ui.label(w::faint("No rules yet."));
+    }
+    let rules_w = ui.available_width();
+    for e in u.rules.iter().take(60) {
+        let (rect, resp) = ui.allocate_exact_size(vec2(rules_w, 20.0), Sense::hover());
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect.expand2(vec2(4.0, 0.0)), 3, BG2);
+        }
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let ui = &mut child;
+        match &e.rule {
+            Some(r) => {
+                let to_w = (rules_w * 0.32).max(72.0);
+                let act_w = 74.0;
+                w::cell(ui, to_w, egui::Label::new(w::mono(&e.to, TX1)).truncate());
+                w::cell(
+                    ui,
+                    act_w,
+                    egui::Label::new(w::mono(&e.action, verdict_color(&e.action))),
+                );
+                right(ui, |ui| {
+                    if w::icon_button(ui, ph::TRASH, "Delete this rule…", false).clicked() {
+                        reqs.push(Request::Run(SrvAction::firewall(FwOp::Delete(r.clone()))));
+                    }
+                    ui.add(egui::Label::new(w::mono(&e.from, TX2)).truncate());
+                });
+                // The rule as ufw prints it, comment included.
+                resp.on_hover_text(&e.text);
+            }
+            None => {
+                ui.add(egui::Label::new(w::mono(&e.text, TX3)).truncate());
+                if resp.hovered() {
+                    resp.on_hover_text(format!(
+                        "{}\n\nSecureWire can't read this rule back safely, so it can only be \
+                         changed in a terminal (sudo ufw status numbered).",
+                        e.text
+                    ));
+                }
+            }
+        }
+    }
+    if u.rules.len() > 60 {
+        ui.label(w::faint(format!("… {} more rules", u.rules.len() - 60)));
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui
+            .link(RichText::new(format!("{} Add rule…", ph::PLUS)).size(11.5))
+            .clicked()
+        {
+            reqs.push(Request::FwRule(crate::dialogs::FwDraft::default()));
+        }
+        right(ui, |ui| {
+            if u.active {
+                if ui
+                    .link(RichText::new("Disable ufw…").size(11.5).color(ERR))
+                    .on_hover_text("ufw disable")
+                    .clicked()
+                {
+                    reqs.push(Request::Run(SrvAction::firewall(FwOp::Disable)));
+                }
+            } else if ui
+                .link(RichText::new(format!("{} Enable ufw…", ph::POWER)).size(11.5))
+                .on_hover_text("Shows the exact command first; allows SSH if no rule does")
+                .clicked()
+            {
+                reqs.push(Request::Run(SrvAction::firewall(v.fw_enable_op())));
+            }
+        });
+    });
+}
+
+/// Click on the incoming policy: pick ufw's default for incoming connections.
+fn policy_menu(resp: &egui::Response, current: &str, reqs: &mut Vec<Request>) {
+    use sw_core::firewall::{FwOp, Verdict};
+    w::row_menu(resp, |ui| {
+        for (vd, text) in [
+            (Verdict::Deny, "Deny incoming by default (drop)"),
+            (Verdict::Reject, "Reject incoming by default (refuse)"),
+            (Verdict::Allow, "Allow incoming by default"),
+        ] {
+            let on = current == vd.word();
+            let label = if vd == Verdict::Allow {
+                RichText::new(text).color(ERR)
+            } else {
+                RichText::new(text)
+            };
+            if ui.add_enabled(!on, egui::Button::new(label)).clicked() {
+                reqs.push(Request::Run(SrvAction::firewall(FwOp::DefaultIncoming(vd))));
+                ui.close();
+            }
+        }
+    });
 }
 
 fn security(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {

@@ -269,7 +269,11 @@ pub struct Firewall {
     pub incoming: String,
     pub outgoing: String,
     pub routed: String,
+    /// What the kernel enforces now (`ufw status verbose` table, nftables or iptables rules).
     pub rules: Vec<FwRule>,
+    /// ufw is installed: its state and user rules, which the app can edit (D-038). When it
+    /// is inactive, the fields above describe the kernel firewall that runs instead.
+    pub ufw: Option<crate::firewall::Ufw>,
 }
 
 /// What the firewall does to new connections on a port (best effort: rules we can read).
@@ -284,6 +288,11 @@ pub enum PortFirewall {
 }
 
 impl Firewall {
+    /// ufw is installed and its rules were read: rules can be added and deleted here.
+    pub fn manageable(&self) -> Option<&crate::firewall::Ufw> {
+        self.ufw.as_ref().filter(|u| u.listed)
+    }
+
     /// Active, but the default incoming policy accepts: rules aren't what protects ports.
     pub fn accepts_all(&self) -> bool {
         matches!(
@@ -307,7 +316,10 @@ impl Firewall {
         let p = port.to_string();
         self.rules
             .iter()
-            .filter(|r| r.action.to_ascii_uppercase().starts_with("ALLOW") || r.action == "ACCEPT")
+            .filter(|r| {
+                let a = r.action.to_ascii_uppercase();
+                a.starts_with("ALLOW") || a.starts_with("LIMIT") || a == "ACCEPT"
+            })
             .any(|r| {
                 r.to.split(['/', ' ', ',', ':']).any(|t| t == p)
                     || r.to.split(['/', ' ']).any(|t| {

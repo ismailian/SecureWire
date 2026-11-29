@@ -490,7 +490,7 @@ fn connections(ui: &mut Ui, v: &HostView, reqs: &mut Vec<Request>) {
                                             .sense(Sense::click()),
                                     )
                                     .on_hover_text("Click for actions");
-                                peer_menu(&r, &c.peer, &c.local, v.default_jail(), reqs);
+                                peer_menu(&r, &c.peer, &c.local, v, reqs);
                                 col(ui, 160.0, w::mono(&c.process, TX2));
                             }
                         });
@@ -538,13 +538,8 @@ fn split_addr(s: &str) -> Option<(&str, u16)> {
     ))
 }
 
-fn peer_menu(
-    r: &egui::Response,
-    peer: &str,
-    local: &str,
-    jail: Option<&str>,
-    reqs: &mut Vec<Request>,
-) {
+fn peer_menu(r: &egui::Response, peer: &str, local: &str, v: &HostView, reqs: &mut Vec<Request>) {
+    let jail = v.default_jail();
     w::row_menu(r, |ui| {
         let ip = split_addr(peer).map(|(a, _)| a.to_owned());
         if let (Some(ip), Some(j)) = (&ip, jail)
@@ -557,6 +552,9 @@ fn peer_menu(
                 ip: ip.clone(),
             }));
             ui.close();
+        }
+        if let Some(ip) = &ip {
+            fw_items(ui, ip, v, reqs);
         }
         if let Some((_, port)) = split_addr(local)
             && ui
@@ -586,6 +584,36 @@ fn has_traffic(v: &HostView) -> bool {
 enum IpAct {
     OnlyClient(String),
     LogsFor(String),
+}
+
+/// "Block in the firewall" / "Unblock" for one address, when ufw can be edited here.
+fn fw_items(ui: &mut Ui, ip: &str, v: &HostView, reqs: &mut Vec<Request>) {
+    use sw_core::firewall::FwOp;
+    let Some(u) = v.ufw() else {
+        return;
+    };
+    let Some(addr) = sw_core::firewall::normalize_net(ip).filter(|a| !a.contains('/')) else {
+        return;
+    };
+    if let Some(r) = u.block_for(&addr) {
+        if ui
+            .button(format!("{}  Unblock {addr} in the firewall", ph::WALL))
+            .on_hover_text(format!("ufw: {}", r.summary()))
+            .clicked()
+        {
+            reqs.push(Request::Run(SrvAction::firewall(FwOp::Delete(r.clone()))));
+            ui.close();
+        }
+    } else if ui
+        .button(RichText::new(format!("{}  Block {addr} in the firewall", ph::WALL)).color(ERR))
+        .on_hover_text("ufw prepend deny from … — above the allow rules, so it takes effect")
+        .clicked()
+    {
+        if let Ok(op) = crate::dialogs::FwDraft::block(&addr).op() {
+            reqs.push(Request::Run(SrvAction::firewall(op)));
+        }
+        ui.close();
+    }
 }
 
 /// Menu items for one IP: shared by the Traffic tab, log lines and connections.
@@ -637,6 +665,7 @@ fn ip_items(ui: &mut Ui, ip: &str, v: &HostView, reqs: &mut Vec<Request>, act: &
             ui.label(w::faint("Ban needs fail2ban (and sudo)"));
         }
     }
+    fw_items(ui, ip, v, reqs);
     if ui.button(format!("{}  Copy {ip}", ph::COPY)).clicked() {
         ui.ctx().copy_text(ip.to_owned());
         ui.close();

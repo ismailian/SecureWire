@@ -574,6 +574,34 @@ fn probe_sudo_and_live_collector_over_ssh() {
     };
     assert!(!ok && exit == Some(5), "{exit:?} {output}");
     assert!(output.contains("not loaded"), "{output:?}");
+    // Firewall (protocol §16): a ufw rule added as root through the held sudo password;
+    // the actor then asks the collector for `NOW fw`, which re-reads ufw at once.
+    use sw_core::firewall::{FwOp, UfwRule, Verdict};
+    let mut rule = UfwRule::new(Verdict::Deny);
+    rule.from.addr = Some("203.0.113.5".into());
+    f.host.send(Command::RunAction {
+        id: 10,
+        action: Action::firewall(FwOp::Add { rule, first: true }),
+    });
+    let ev = wait_for(&f, KeyDecision::Once, |e| {
+        matches!(e, EventKind::ActionResult { id: 10, .. })
+    });
+    assert!(
+        matches!(&ev, EventKind::ActionResult { ok: true, output, .. } if output.contains("Rules updated")),
+        "{ev:?}"
+    );
+    assert!(
+        host.ufw_log()
+            .contains("root ufw prepend deny from 203.0.113.5"),
+        "{}",
+        host.ufw_log()
+    );
+    wait_for(&f, KeyDecision::Once, |e| {
+        matches!(e, EventKind::Firewall(fw) if fw.manageable().is_some_and(|u| {
+            u.rules.first().and_then(|r| r.rule.as_ref()).is_some_and(|r| r.blocks_address("203.0.113.5"))
+        }))
+    });
+
     // Refused arguments never reach the server.
     f.host.send(Command::RunAction {
         id: 9,
