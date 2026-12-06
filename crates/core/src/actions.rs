@@ -31,6 +31,10 @@ pub enum Action {
     Files(crate::files::FsOp),
     /// Firewall change through ufw (protocol §16); always as root. Boxed: a rule is large.
     Firewall(Box<crate::firewall::FwOp>),
+    /// Rewrite a crontab (protocol §17): as the login user, or as root for root's.
+    Crontab(Box<crate::cron::CronEdit>),
+    /// Autostart / rc.local change (protocol §17).
+    Startup(Box<crate::cron::StartupOp>),
 }
 
 /// fail2ban jail names: letters, digits, `.`, `_`, `-` (1–64).
@@ -71,6 +75,8 @@ impl Action {
         Ok(match self {
             Action::Files(op) => op.command()?,
             Action::Firewall(op) => op.command()?,
+            Action::Crontab(e) => e.command()?,
+            Action::Startup(op) => op.command()?,
             Action::ServiceStart(u) => format!("systemctl start -- {}", unit(u)?),
             Action::ServiceStop(u) => format!("systemctl stop -- {}", unit(u)?),
             Action::ServiceRestart(u) => format!("systemctl restart -- {}", unit(u)?),
@@ -114,16 +120,18 @@ impl Action {
     /// Never prefixed with sudo, even when the session has it (file browser operations
     /// act with the login user's own permissions, like the terminal).
     pub fn as_user(&self) -> bool {
-        matches!(self, Action::Files(_))
+        match self {
+            Action::Files(_) => true,
+            Action::Crontab(e) => !e.as_root,
+            Action::Startup(op) => !op.as_root(),
+            _ => false,
+        }
     }
 
     /// Still useful without sudo (sees less): runs plain when the session has no privilege.
     /// Everything else needs root and is refused up front instead.
     pub fn works_unprivileged(&self) -> bool {
-        matches!(
-            self,
-            Action::LargestDirs(_) | Action::WhoOnPort(_) | Action::Files(_)
-        )
+        self.as_user() || matches!(self, Action::LargestDirs(_) | Action::WhoOnPort(_))
     }
 
     /// Button / title text: "Restart nginx".
@@ -132,6 +140,8 @@ impl Action {
         match self {
             Action::Files(op) => op.verb(),
             Action::Firewall(op) => op.verb(),
+            Action::Crontab(e) => e.verb.clone(),
+            Action::Startup(op) => op.verb(),
             Action::ServiceStart(u) => format!("Start {}", short(u)),
             Action::ServiceStop(u) => format!("Stop {}", short(u)),
             Action::ServiceRestart(u) => format!("Restart {}", short(u)),
@@ -158,6 +168,7 @@ impl Action {
             Action::Ban { .. } | Action::Unban { .. } => Some(Section::F2b),
             Action::Kill { .. } => Some(Section::Ps),
             Action::Firewall(_) => Some(Section::Fw),
+            Action::Crontab(_) | Action::Startup(_) => Some(Section::Cron),
             Action::LargestDirs(_) | Action::WhoOnPort(_) | Action::Files(_) => None,
         }
     }

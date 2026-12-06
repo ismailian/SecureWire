@@ -132,6 +132,9 @@ struct Clip {
     cut: bool,
 }
 
+/// Height of one row in the transfers strip (name line + detail line + padding).
+const TRANSFER_ROW: f32 = 52.0;
+
 struct TransferRow {
     id: u64,
     upload: bool,
@@ -721,7 +724,7 @@ impl FilesTab {
         let strip_h = if self.transfers.is_empty() {
             0.0
         } else {
-            (self.transfers.len().min(4) as f32) * 40.0 + 30.0
+            (self.transfers.len().min(4) as f32) * TRANSFER_ROW + 29.0 // hline + header
         };
         let pane = egui::Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - strip_h));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(pane).id_salt("files-pane"));
@@ -1353,6 +1356,7 @@ impl FilesTab {
     }
 
     fn transfers_ui(&mut self, ui: &mut Ui, out: &mut Vec<Out>) {
+        ui.spacing_mut().item_spacing.y = 0.0; // rows are sized exactly (strip_h)
         w::hline(ui);
         let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
         ui.painter().rect_filled(hr, 0, BG1);
@@ -1373,13 +1377,17 @@ impl FilesTab {
                 .max_rect(hr.shrink2(vec2(8.0, 0.0)))
                 .layout(Layout::right_to_left(Align::Center)),
         );
-        if running < self.transfers.len() && c.button("Clear finished").clicked() {
+        if running < self.transfers.len()
+            && c.add(egui::Button::new(RichText::new("Clear finished").size(11.0)).small())
+                .clicked()
+        {
             self.transfers
                 .retain(|t| t.p.state == TransferState::Running);
         }
         let mut cancel = None;
         for t in self.transfers.iter().take(4) {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+            let (r, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), TRANSFER_ROW), Sense::hover());
             let p = ui.painter();
             let (icon, ic) = match &t.p.state {
                 TransferState::Running => (
@@ -1395,7 +1403,7 @@ impl FilesTab {
                 TransferState::Cancelled => (ph::X_CIRCLE, TX3),
             };
             p.text(
-                pos2(r.left() + 14.0, r.top() + 14.0),
+                pos2(r.left() + 14.0, r.top() + 17.0),
                 Align2::LEFT_CENTER,
                 icon,
                 theme::prop(14.0),
@@ -1403,9 +1411,14 @@ impl FilesTab {
             );
             let text_clip = egui::Rect::from_min_max(r.min, pos2(r.right() - 220.0, r.bottom()));
             ui.painter_at(text_clip).text(
-                pos2(r.left() + 34.0, r.top() + 14.0),
+                pos2(r.left() + 36.0, r.top() + 17.0),
                 Align2::LEFT_CENTER,
-                format!("{}  → {}", t.label, sw_core::logs::sanitize(&t.target)),
+                format!(
+                    "{}   {}   {}",
+                    t.label,
+                    ph::ARROW_RIGHT,
+                    sw_core::logs::sanitize(&t.target)
+                ),
                 theme::prop(12.5),
                 TX0,
             );
@@ -1448,7 +1461,7 @@ impl FilesTab {
                 TX2
             };
             ui.painter_at(text_clip).text(
-                pos2(r.left() + 34.0, r.top() + 30.0),
+                pos2(r.left() + 36.0, r.top() + 35.0),
                 Align2::LEFT_CENTER,
                 detail,
                 theme::prop(11.0),

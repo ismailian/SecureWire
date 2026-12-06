@@ -103,6 +103,7 @@ pub struct HostView {
     pub jails: Vec<sw_core::model::Jail>,
     pub auth: Option<sw_core::model::AuthStats>,
     pub scheduled: Option<sw_core::model::Scheduled>,
+    pub cron: Option<sw_core::cron::Cron>,
     pub units: Vec<sw_core::model::UnitInfo>,
     pub log_candidates: Vec<sw_core::logs::LogCandidate>,
     /// Live service mode is actually following the journal (vs. polling fallback).
@@ -278,6 +279,7 @@ impl HostView {
             jails: vec![],
             auth: None,
             scheduled: None,
+            cron: None,
             units: vec![],
             log_candidates: vec![],
             live_watching: false,
@@ -410,6 +412,10 @@ impl HostView {
             }
             EventKind::Auth(a) => self.auth = Some(a),
             EventKind::Scheduled(s) => self.scheduled = Some(s),
+            EventKind::Cron(c) => {
+                self.cron = Some(c);
+                self.section_errors.remove(&Section::Cron);
+            }
             EventKind::Units(u) => self.units = u,
             EventKind::LogCandidates(c) => self.log_candidates = c,
             EventKind::ServiceMode { live_watching } => self.live_watching = live_watching,
@@ -422,6 +428,7 @@ impl HostView {
             EventKind::HostKeyPrompt { .. }
             | EventKind::AuthFailed(_)
             | EventKind::Error(_)
+            | EventKind::Gone(_)
             | EventKind::PtyClosed { .. }
             | EventKind::SudoPrompt { .. } => {}
         }
@@ -551,6 +558,8 @@ pub enum Request {
     /// Run without the confirm dialog: the dialog that asked for it already showed the
     /// exact command and any lockout warning (the firewall rule dialog).
     RunShown(sw_core::actions::Action),
+    /// Open the cron job dialog: crontab index, job to edit (None = add).
+    CronJob(usize, Option<sw_core::cron::CronJob>),
 }
 
 pub struct HostUi {
@@ -574,7 +583,7 @@ pub struct HostUi {
 impl Default for HostUi {
     fn default() -> Self {
         Self {
-            open: HashMap::from([("scheduled", false)]),
+            open: HashMap::from([("scheduled", false), ("crons", false), ("startup", false)]),
             dock_tab: DockTab::Logs,
             filter: LogFilter::default(),
             service_mode: sw_core::config::ServiceMode::Live,

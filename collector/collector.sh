@@ -25,14 +25,16 @@ sw_init() {
     PATH=$PATH:/usr/sbin:/sbin
     seq=0
     SVC=()
-    SECTIONS=(cpu mem net dio df who ps svc ports conns fw f2b auth timers)
+    SECTIONS=(cpu mem net dio df who ps svc ports conns fw f2b auth timers cron)
     declare -gA ON PREV DUE TIER KNOWN EVERY
     local s l
     for s in static "${SECTIONS[@]}"; do KNOWN[$s]=1; ON[$s]=1; DUE[$s]=0; done
+    # Off until the Crons or Startup section is opened (the client sends ON).
+    ON[cron]=0
     for s in cpu mem net dio; do TIER[$s]=fast; done
     # Disk usage moves slowly: df shares the slow tier (measured cost, protocol §5).
     for s in who ps svc; do TIER[$s]=medium; done
-    for s in df ports conns fw f2b timers; do TIER[$s]=slow; done
+    for s in df ports conns fw f2b timers cron; do TIER[$s]=slow; done
     # "cpu" + one "cpuN" line per core lead /proc/stat; s_cpu reads only those.
     NCPU1=0
     while IFS= read -r l; do [[ $l == cpu* ]] || break; NCPU1=$((NCPU1 + 1)); done < "$P/stat" 2>/dev/null
@@ -255,7 +257,39 @@ s_timers() {
     printf -v now "%(%s)T" -1
     t=$(systemctl list-timers --all --no-pager -o json 2>/dev/null)
     [[ $t == "["* ]] || t=$(systemctl list-timers --all --no-pager --no-legend 2>/dev/null)
-    frame timers "now $now$NL$t$NL@@cron$NL$(crontab -l 2>/dev/null)" 1
+    frame timers "now $now$NL$t" 1
+}
+
+# Crontabs, rc.local and desktop autostart entries (protocol §17). As root (sudo) the
+# login user is SUDO_USER: both its crontab and root's are listed.
+s_cron() {
+    local u=${SUDO_USER:-} home o d f x=- files=() rc=()
+    [[ $PRIV == root ]] || u=
+    [[ $u == root ]] && u=
+    if [[ -n $u ]]; then
+        home=$(getent passwd "$u" 2>/dev/null | cut -d: -f6)
+        [[ -n $home ]] || home=$(awk -F: -v u="$u" '$1 == u { print $6 }' "$ETC/passwd" 2>/dev/null)
+        o="home $home$NL@@crontab $u user$NL$(crontab -l -u "$u" 2>/dev/null)$NL@@crontab root root$NL$(crontab -l 2>/dev/null)"
+    else
+        home=$HOME
+        o="home $home$NL@@crontab ${USER:-${LOGNAME:-$(id -un)}} user$NL$(crontab -l 2>/dev/null)"
+    fi
+    if [[ -e $ETC/rc.local ]]; then
+        [[ -x $ETC/rc.local ]] && x=x
+        mapfile -t -n 50 rc < "$ETC/rc.local" 2>/dev/null
+        o+="$NL@@rclocal $x"
+        ((${#rc[@]})) && printf -v f '\n%s' "${rc[@]}" && o+=$f
+    fi
+    # System entries first: a user file with the same name overrides it.
+    for d in "$ETC/xdg/autostart" "$home/.config/autostart"; do
+        for f in "$d"/*.desktop; do [[ -f $f ]] && files+=("$f"); done
+    done
+    if ((${#files[@]})); then
+        o+="$NL$(awk 'FNR == 1 { g = 0; print "@@desktop " FILENAME }
+            /^\[/ { g = ($0 == "[Desktop Entry]") }
+            g && /^(Name|Exec|Hidden|X-GNOME-Autostart-enabled)=/' "${files[@]}" 2>/dev/null)"
+    fi
+    frame cron "$o" 1
 }
 
 # ---------- once ----------

@@ -73,7 +73,7 @@ pub struct ConnectDialog {
     port_text: String,
     password: String,
     passphrase: String,
-    error: Option<String>,
+    pub error: Option<String>,
     focus_secret: bool,
 }
 
@@ -1721,6 +1721,144 @@ impl PortsDialog {
         if close || out.is_some() {
             self.open = false;
         }
+        out
+    }
+}
+
+pub enum CronOutcome {
+    None,
+    Cancel,
+    Run(sw_core::actions::Action),
+}
+
+/// Add or edit a cron job (protocol §17). Saving goes through the confirm dialog with
+/// the exact command.
+pub struct CronDialog {
+    /// Index into `Cron::tabs`.
+    tab: usize,
+    /// The job being edited, as it was when the dialog opened.
+    job: Option<sw_core::cron::CronJob>,
+    schedule: String,
+    command: String,
+    focus: bool,
+}
+
+impl CronDialog {
+    pub fn new(tab: usize, job: Option<sw_core::cron::CronJob>) -> Self {
+        let (schedule, command) = job.as_ref().map_or_else(
+            || ("0 * * * *".to_owned(), String::new()),
+            |j| (j.schedule.clone(), j.command.clone()),
+        );
+        Self {
+            tab,
+            job,
+            schedule,
+            command,
+            focus: true,
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, v: &crate::state::HostView) -> CronOutcome {
+        let tabs = v.cron.as_ref().map_or(&[][..], |c| c.tabs.as_slice());
+        let Some(t) = tabs.get(self.tab) else {
+            return CronOutcome::Cancel;
+        };
+        let mut out = CronOutcome::None;
+        let title = if self.job.is_some() {
+            "Edit cron job"
+        } else {
+            "Add cron job"
+        };
+        modal(
+            ctx,
+            "cron-job",
+            &format!("{title} — {}", v.name),
+            ph::CLOCK_CLOCKWISE,
+            560.0,
+            |ui| {
+                if self.job.is_none() && tabs.len() > 1 {
+                    field(ui, "Crontab of", |ui| {
+                        for (i, tb) in tabs.iter().enumerate() {
+                            if w::toggle_chip(ui, &tb.user, self.tab == i, ACC, BG3, None).clicked()
+                            {
+                                self.tab = i;
+                            }
+                        }
+                    });
+                } else {
+                    field(ui, "Crontab of", |ui| {
+                        ui.label(w::mono(&t.user, TX1));
+                    });
+                }
+                field(ui, "Schedule", |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut self.schedule)
+                            .hint_text("min hour day month weekday")
+                            .desired_width(200.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    for (label, s) in [
+                        ("5 min", "*/5 * * * *"),
+                        ("hourly", "0 * * * *"),
+                        ("daily", "@daily"),
+                        ("at boot", "@reboot"),
+                    ] {
+                        if w::toggle_chip(ui, label, self.schedule == s, ACC, BG3, None).clicked() {
+                            self.schedule = s.to_owned();
+                        }
+                    }
+                });
+                field(ui, "Command", |ui| {
+                    let r = ui.add(
+                        TextEdit::singleline(&mut self.command)
+                            .hint_text("/usr/local/bin/backup.sh >/dev/null 2>&1")
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if std::mem::take(&mut self.focus) {
+                        r.request_focus();
+                    }
+                });
+                let t = &tabs[self.tab.min(tabs.len() - 1)];
+                let edit = match &self.job {
+                    // The crontab was re-read since: the line may have moved.
+                    Some(j) if !t.jobs.contains(j) => {
+                        Err("This job changed on the server; close and open it again.".to_owned())
+                    }
+                    Some(j) => t.replace(j, &self.schedule, &self.command),
+                    None => t.add(&self.schedule, &self.command),
+                };
+                if let Err(e) = &edit
+                    && !self.command.trim().is_empty()
+                {
+                    ui.label(RichText::new(format!("{} {e}", ph::WARNING)).color(WARN));
+                }
+                ui.label(w::faint(
+                    "% in a command means a newline to cron; write \\% for a literal one.",
+                ));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let btn = ui.add_enabled(
+                            edit.is_ok(),
+                            egui::Button::new(RichText::new("Save…").color(BG0)).fill(ACC),
+                        );
+                        if btn.clicked()
+                            && let Ok(e) = &edit
+                        {
+                            out = CronOutcome::Run(sw_core::actions::Action::Crontab(Box::new(
+                                e.clone(),
+                            )));
+                        }
+                        if ui.button("Cancel").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            out = CronOutcome::Cancel;
+                        }
+                    });
+                });
+            },
+        );
         out
     }
 }

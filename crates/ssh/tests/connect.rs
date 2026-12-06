@@ -374,6 +374,21 @@ fn reconnects_after_connection_loss_without_asking_again() {
 }
 
 #[test]
+fn gives_up_after_three_failed_reconnects() {
+    let srv = support::start();
+    let f = connect(srv.port, password(), TempDir::new("gone"));
+    wait_for(&f, KeyDecision::Once, |e| {
+        matches!(e, EventKind::Connected(_))
+    });
+    let term = open_term(&f);
+    wait_screen(&term, "tester@sw-test");
+    srv.observed.lock().unwrap().refuse = true;
+    type_line(&f, "crash");
+    // Backoff 1 + 2 + 4 s, then the actor ends with Gone (the app closes the host).
+    wait_for(&f, KeyDecision::Reject, |e| matches!(e, EventKind::Gone(_)));
+}
+
+#[test]
 fn slow_host_key_answer_does_not_time_out() {
     // connect_timeout is 1 s in these tests; the user takes 2.5 s to decide.
     let srv = support::start();

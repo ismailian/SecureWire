@@ -63,6 +63,8 @@ impl FakeHost {
             "log/nginx",
             "etc/ufw",
             "etc/default",
+            "etc/xdg/autostart",
+            "home/tester/.config/autostart",
         ] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
@@ -125,6 +127,26 @@ worker started
         self.write(
             "etc/default/ufw",
             "IPV6=yes\nDEFAULT_INPUT_POLICY=\"DROP\"\nDEFAULT_OUTPUT_POLICY=\"ACCEPT\"\n",
+        );
+        // Cron section (protocol §17): the login user's home, rc.local, one autostart entry.
+        self.write(
+            "etc/passwd",
+            &format!(
+                "tester:x:1000:1000::{}:/bin/bash\n",
+                posix(&self.dir.join("home/tester"))
+            ),
+        );
+        self.write(
+            "etc/rc.local",
+            "#!/bin/sh -e\n# runs at boot\n/usr/local/bin/firstboot\nexit 0\n",
+        );
+        self.write(
+            "home/tester/.config/autostart/sync.desktop",
+            "[Desktop Entry]\nName=Sync\nExec=/opt/sync/run\n[Desktop Action x]\nName=Other\n",
+        );
+        self.write(
+            "crontab",
+            "MAILTO=ops\n*/5 * * * * /usr/local/bin/backup.sh\n",
         );
         self.write("proc/sys/kernel/hostname", "fake-vps\n");
         self.write("proc/sys/kernel/osrelease", "6.8.0-49-generic\n");
@@ -278,7 +300,7 @@ elif [ "$n" = 1 ]; then
   exit 1
 fi
 [ $# -gt 0 ] || exit 0
-export SW_AS=root
+export SW_AS=root SUDO_USER=tester
 exec "$@""#
             ),
         );
@@ -361,7 +383,13 @@ fi"#,
         );
         stub(
             "crontab",
-            r#"[ "$1" = -l ] && echo "*/5 * * * * /usr/local/bin/backup.sh""#,
+            // A real-enough crontab: -l prints it (or fails), - replaces it from stdin.
+            r#"F=$SW_ETC/../crontab
+case $1 in
+  -l) [ -f "$F" ] || { echo "no crontab for tester" >&2; exit 1; }; cat "$F" ;;
+  -) cat > "$F" ;;
+  *) exit 1 ;;
+esac"#,
         );
     }
 }

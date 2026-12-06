@@ -85,6 +85,8 @@ struct FakeServer {
     mysql_used: u64,
     redis_failed_at: f64,
     fw: DemoUfw,
+    /// The demo's crontab: cron edits really change it.
+    crontab: String,
 }
 
 /// The demo's ufw: firewall actions really change it, so the WATCH panel can be tried out.
@@ -223,6 +225,11 @@ impl FakeServer {
             mysql_used: 86_973_087_744,
             redis_failed_at: uptime - 180.0,
             fw: DemoUfw::new(),
+            crontab: "# m h  dom mon dow   command
+*/5 * * * * /usr/local/bin/backup.sh
+0 3 * * 0 /usr/bin/certbot renew --quiet
+@reboot /opt/metrics/agent --daemon"
+                .into(),
         }
     }
 
@@ -526,9 +533,25 @@ impl FakeServer {
             Section::Timers => {
                 o.push_str("now 1000000
 [{\"next\":1021600000000,\"last\":979400000000,\"unit\":\"certbot.timer\",\"activates\":\"certbot.service\"},{\"next\":1003000000000,\"last\":999000000000,\"unit\":\"logrotate.timer\",\"activates\":\"logrotate.service\"},{\"next\":1086400000000,\"last\":0,\"unit\":\"apt-daily.timer\",\"activates\":\"apt-daily.service\"}]
-@@cron
-*/5 * * * * /usr/local/bin/backup.sh
-0 3 * * 0 /usr/bin/certbot renew --quiet");
+");
+            }
+            Section::Cron => {
+                o.push_str(
+                    "home /home/deploy
+@@crontab root user
+",
+                );
+                o.push_str(&self.crontab);
+                o.push_str(
+                    "
+@@rclocal x
+#!/bin/sh -e
+/usr/local/bin/firewall-extra.sh
+exit 0
+@@desktop /etc/xdg/autostart/print-applet.desktop
+Name=Print Queue Applet
+Exec=system-config-printer-applet",
+                );
             }
         }
         o
@@ -682,6 +705,7 @@ impl DemoHost {
                         Section::F2b,
                         Section::Auth,
                         Section::Timers,
+                        Section::Cron,
                     ],
                     every: 10,
                     next: now,
@@ -899,6 +923,41 @@ impl DemoHost {
                 }]);
                 self.emit(Section::Fw);
             }
+            // Cron edits apply to the demo's own crontab.
+            Command::RunAction {
+                id,
+                action: sw_core::actions::Action::Crontab(e),
+            } => {
+                let line = crate::collector::action_line(
+                    &sw_core::actions::Action::Crontab(e.clone()),
+                    SudoMode::Root,
+                );
+                let (ok, output) = match line {
+                    Ok(line) if e.old == self.server.crontab => {
+                        self.server.crontab = e.new.clone();
+                        (
+                            true,
+                            format!(
+                                "(demo host — only its pretend crontab changed)
+$ {line}
+"
+                            ),
+                        )
+                    }
+                    Ok(_) => (
+                        false,
+                        "The crontab changed on the server since it was read; try again.".into(),
+                    ),
+                    Err(e) => (false, e),
+                };
+                self.send([EventKind::ActionResult {
+                    id,
+                    ok,
+                    exit: Some(if ok { 0 } else { 1 }),
+                    output,
+                }]);
+                self.emit(Section::Cron);
+            }
             // Nothing runs on a demo host: report what would have run.
             Command::RunAction { id, action } => {
                 let output = match crate::collector::action_line(&action, SudoMode::Root) {
@@ -1096,6 +1155,7 @@ mod tests {
                 Section::F2b,
                 Section::Auth,
                 Section::Timers,
+                Section::Cron,
             ] {
                 let mut frames = Vec::new();
                 dec.push(
@@ -1138,6 +1198,9 @@ mod tests {
         ));
         assert!(has(
             |e| matches!(e, EventKind::Scheduled(s) if s.timers.len() == 3)
+        ));
+        assert!(has(
+            |e| matches!(e, EventKind::Cron(c) if c.tabs[0].jobs.len() == 3 && c.autostart.len() == 1 && c.rc_local.is_some())
         ));
         assert!(has(
             |e| matches!(e, EventKind::Listeners(l) if l.len() == 6)

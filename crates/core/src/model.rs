@@ -371,8 +371,6 @@ pub struct Timer {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scheduled {
     pub timers: Vec<Timer>,
-    /// Non-comment lines in the user's crontab.
-    pub cron_jobs: Vec<String>,
 }
 
 /// A unit offered in the "Watched services" picker.

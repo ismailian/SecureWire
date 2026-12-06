@@ -297,6 +297,9 @@ pub enum EventKind {
     AuthFailed(String),
     /// Connection-level error shown to the user.
     Error(String),
+    /// The connection was lost and reconnecting failed 3 times; the actor has ended
+    /// and the host should be closed. Carries the last error.
+    Gone(String),
     PtyClosed {
         pty: PtyId,
         exit: Option<u32>,
@@ -315,6 +318,7 @@ pub enum EventKind {
     Jails(Vec<sw_core::model::Jail>),
     Auth(sw_core::model::AuthStats),
     Scheduled(sw_core::model::Scheduled),
+    Cron(sw_core::cron::Cron),
     Units(Vec<sw_core::model::UnitInfo>),
     LogCandidates(Vec<sw_core::logs::LogCandidate>),
     /// Requests parsed from access-log sources: (time ms, source index, request).

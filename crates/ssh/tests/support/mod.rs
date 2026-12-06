@@ -83,6 +83,8 @@ pub struct Observed {
     pub sessions: usize,
     /// direct-tcpip (ProxyJump) targets, in order.
     pub forwards: Vec<(String, u32)>,
+    /// Drop new connections right after accept (a host that went away).
+    pub refuse: bool,
 }
 
 pub struct TestServer {
@@ -158,6 +160,9 @@ pub fn start_on_with(port: u16, path: &Path, exec: Option<ExecEnv>) -> TestServe
                 let Ok((sock, _)) = listener.accept().await else {
                     break;
                 };
+                if obs.lock().unwrap().refuse {
+                    continue; // dropping `sock` closes it before the SSH banner
+                }
                 obs.lock().unwrap().sessions += 1;
                 let pids = Arc::new(Mutex::new(Vec::new()));
                 let h = Shell {

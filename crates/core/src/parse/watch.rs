@@ -291,22 +291,13 @@ pub fn parse_auth(payload: &str) -> AuthStats {
 }
 
 /// `timers` payload: `now <epoch_s>`, then `systemctl list-timers -o json`
-/// (or the plain table on older systemd), then `@@cron` and `crontab -l`.
+/// (or the plain table on older systemd). Crontabs are the `cron` section (protocol §17).
 pub fn parse_timers(payload: &str) -> Scheduled {
     let mut now_s: u64 = 0;
     let mut body = String::new();
-    let mut cron = Vec::new();
-    let mut in_cron = false;
     for line in payload.lines() {
         if let Some(n) = line.strip_prefix("now ") {
             now_s = num(n).unwrap_or(0);
-        } else if line == "@@cron" {
-            in_cron = true;
-        } else if in_cron {
-            let t = line.trim();
-            if !t.is_empty() && !t.starts_with('#') && !t.contains("no crontab") {
-                cron.push(t.to_owned());
-            }
         } else {
             body.push_str(line);
             body.push('\n');
@@ -329,10 +320,7 @@ pub fn parse_timers(payload: &str) -> Scheduled {
             })
             .collect()
     };
-    Scheduled {
-        timers,
-        cron_jobs: cron,
-    }
+    Scheduled { timers }
 }
 
 fn timers_json(body: &str, now_s: u64) -> Vec<Timer> {
@@ -600,15 +588,14 @@ Status for the jail: sshd
     #[test]
     fn timers_json_and_plain() {
         let s = parse_timers(
-            "now 1000\n[{\"next\":4600000000,\"left\":0,\"last\":400000000,\"passed\":0,\"unit\":\"certbot.timer\",\"activates\":\"certbot.service\"},{\"next\":0,\"left\":0,\"last\":0,\"passed\":0,\"unit\":\"idle.timer\",\"activates\":\"idle.service\"}]\n@@cron\n# m h dom mon dow command\n*/5 * * * * /usr/local/bin/backup.sh\n",
+            "now 1000\n[{\"next\":4600000000,\"left\":0,\"last\":400000000,\"passed\":0,\"unit\":\"certbot.timer\",\"activates\":\"certbot.service\"},{\"next\":0,\"left\":0,\"last\":0,\"passed\":0,\"unit\":\"idle.timer\",\"activates\":\"idle.service\"}]\n",
         );
         assert_eq!(s.timers.len(), 2);
         assert_eq!(s.timers[0].next_in_s, Some(3600));
         assert_eq!(s.timers[0].last_ago_s, Some(600));
         assert_eq!(s.timers[1].next_in_s, None);
-        assert_eq!(s.cron_jobs, ["*/5 * * * * /usr/local/bin/backup.sh"]);
         let p = parse_timers(
-            "now 1\nThu 2026-11-12 20:00:00 UTC  6h left  Thu 2026-11-12 08:00:00 UTC  5h ago  certbot.timer  certbot.service\n@@cron\n",
+            "now 1\nThu 2026-11-12 20:00:00 UTC  6h left  Thu 2026-11-12 08:00:00 UTC  5h ago  certbot.timer  certbot.service\n",
         );
         assert_eq!(p.timers[0].unit, "certbot.timer");
         assert_eq!(p.timers[0].activates, "certbot.service");

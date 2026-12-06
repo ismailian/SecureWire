@@ -323,6 +323,7 @@ fn m3_sections_with_sudo_password() {
         return;
     };
     r.send("NOW auth");
+    r.send("ON cron"); // starts OFF (the Crons and Startup sections are collapsed by default)
     let mut frames = Vec::new();
     for s in [
         Section::Ports,
@@ -331,6 +332,7 @@ fn m3_sections_with_sudo_password() {
         Section::F2b,
         Section::Auth,
         Section::Timers,
+        Section::Cron,
     ] {
         if !data_of(&frames, s) {
             frames.extend(r.until(10, |f| is_data(f, s)));
@@ -352,7 +354,13 @@ fn m3_sections_with_sudo_password() {
         &|e| matches!(e, EventKind::Auth(a) if a.total() == 3 && a.top[0] == ("198.51.100.203".to_string(), 2))
     ));
     assert!(find(
-        &|e| matches!(e, EventKind::Scheduled(s) if s.timers[0].unit == "certbot.timer" && s.cron_jobs.len() == 1)
+        &|e| matches!(e, EventKind::Scheduled(s) if s.timers[0].unit == "certbot.timer")
+    ));
+    // As root (sudo): the login user's crontab and root's, plus rc.local and autostart.
+    assert!(find(
+        &|e| matches!(e, EventKind::Cron(c) if c.tabs.len() == 2 && c.tabs[1].as_root
+            && c.tabs[0].jobs.len() == 1 && c.rc_local.as_ref().is_some_and(|r| r.lines == ["/usr/local/bin/firstboot"])
+            && c.autostart.len() == 1 && c.autostart[0].name == "Sync")
     ));
     // redis on 0.0.0.0:6379 with ufw denying incoming and no rule for it.
     assert!(find(
@@ -541,4 +549,80 @@ fn discovery_lists_units_and_files() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// Cron and startup changes exactly as the client sends them (`action_line`), under bash
+/// against the fake host's stateful crontab and real files (protocol §17).
+#[test]
+fn cron_and_startup_commands_run_under_bash() {
+    use sw_core::actions::Action;
+    use sw_core::cron::{StartupOp, parse_cron};
+    let Some(host) = FakeHost::new("cronedit") else {
+        eprintln!("SKIP: no bash found (set SW_TEST_BASH)");
+        return;
+    };
+    let run = |a: Action| {
+        let line = sw_ssh::collector::action_line(&a, sw_ssh::api::SudoMode::None).unwrap();
+        Command::new(host.bash())
+            .args(["-c", &line])
+            .envs(host.env())
+            .output()
+            .unwrap()
+    };
+    let crontab = || std::fs::read_to_string(host.dir.join("crontab")).unwrap();
+    let c = parse_cron(&format!("@@crontab tester user\n{}", crontab().trim_end()));
+    let e = c.tabs[0]
+        .add("@reboot", "echo 'a b' > /tmp/x; $(nothing) %")
+        .unwrap();
+    let o = run(Action::Crontab(Box::new(e.clone())));
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(
+        crontab(),
+        "MAILTO=ops\n*/5 * * * * /usr/local/bin/backup.sh\n@reboot echo 'a b' > /tmp/x; $(nothing) %\n"
+    );
+    // The same edit again: the crontab no longer matches what it was read as → refused.
+    let o = run(Action::Crontab(Box::new(e)));
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stdout).contains("changed on the server"));
+    assert!(crontab().ends_with("$(nothing) %\n"));
+
+    // Autostart: disable the user's own entry in place, then enable it again.
+    let home = fakehost::posix(&host.dir.join("home/tester"));
+    let file = host.dir.join("home/tester/.config/autostart/sync.desktop");
+    let entry = || {
+        parse_cron(&format!(
+            "home {home}\n@@desktop {home}/.config/autostart/sync.desktop\n{}",
+            std::fs::read_to_string(&file).unwrap()
+        ))
+        .autostart[0]
+            .clone()
+    };
+    let off = StartupOp::AutostartOff {
+        entry: entry(),
+        home: home.clone(),
+    };
+    assert!(run(Action::Startup(Box::new(off))).status.success());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "[Desktop Entry]\nHidden=true\nName=Sync\nExec=/opt/sync/run\n[Desktop Action x]\nName=Other\n"
+    );
+    assert!(!entry().enabled);
+    let on = StartupOp::AutostartOn {
+        entry: entry(),
+        home: home.clone(),
+    };
+    assert!(run(Action::Startup(Box::new(on))).status.success());
+    assert!(entry().enabled);
+    // A system entry is hidden with a per-user override file.
+    let mut sys = entry();
+    sys.file = "print.desktop".into();
+    sys.user_path = None;
+    sys.system_path = Some("/etc/xdg/autostart/print.desktop".into());
+    let off = StartupOp::AutostartOff { entry: sys, home };
+    assert!(run(Action::Startup(Box::new(off))).status.success());
+    assert_eq!(
+        std::fs::read_to_string(host.dir.join("home/tester/.config/autostart/print.desktop"))
+            .unwrap(),
+        "[Desktop Entry]\nHidden=true\n"
+    );
 }

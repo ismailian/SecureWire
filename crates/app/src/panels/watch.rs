@@ -1,4 +1,4 @@
-//! Right panel — WATCH (ui-spec §3.5): services, firewall, security, scheduled.
+//! Right panel — WATCH (ui-spec §3.5): services, firewall, security, scheduled, crons, startup.
 
 use egui::{Align, Layout, RichText, ScrollArea, Sense, Ui, vec2};
 use egui_phosphor::regular as ph;
@@ -41,6 +41,8 @@ pub fn show(
         firewall(ui, v, hu);
         security(ui, v, hu);
         scheduled(ui, v, hu);
+        crons(ui, v, hu);
+        startup(ui, v, hu);
     });
     action
 }
@@ -602,7 +604,7 @@ fn scheduled(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
     let summary = v
         .scheduled
         .as_ref()
-        .map(|s| format!("{} timers · {} cron", s.timers.len(), s.cron_jobs.len()))
+        .map(|s| format!("{} timers", s.timers.len()))
         .unwrap_or_default();
     section(
         ui,
@@ -629,17 +631,320 @@ fn scheduled(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
                     });
                 });
             }
-            if !s.cron_jobs.is_empty() {
-                ui.add_space(4.0);
-                ui.label(w::faint("CRONTAB"));
-                for c in s.cron_jobs.iter().take(10) {
-                    let short: String = c.chars().take(48).collect();
-                    ui.label(w::mono(short, TX2)).on_hover_text(c);
-                }
-            }
         },
     );
     hu.open.insert("scheduled", is_open);
+}
+
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A clickable 20 px row: `lead` in a fixed column, then `text`, then an optional "off" tag.
+fn click_row(ui: &mut Ui, lead: (&str, f32), text: &str, on: bool, tag: &str) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect.expand2(vec2(4.0, 0.0)), 3, BG2);
+    }
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let ui = &mut child;
+    let (lc, tc) = if on { (TX2, TX0) } else { (TX3, TX3) };
+    if lead.1 > 0.0 {
+        w::cell(ui, lead.1, egui::Label::new(w::mono(lead.0, lc)).truncate());
+    }
+    right(ui, |ui| {
+        if !on {
+            ui.label(w::faint("off"));
+        }
+        if !tag.is_empty() {
+            ui.label(w::faint(tag));
+        }
+        ui.add(egui::Label::new(w::mono(text, tc)).truncate());
+    });
+    resp
+}
+
+/// The user's crontab (and root's with sudo): add, edit, disable, delete (protocol §17).
+fn crons(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
+    use sw_core::cron::CronJob;
+    let mut is_open = open(hu, "crons");
+    let summary = v.cron.as_ref().map_or_else(String::new, |c| {
+        plural(c.tabs.iter().map(|t| t.jobs.len()).sum(), "job")
+    });
+    let reqs = std::cell::RefCell::new(Vec::new());
+    section(
+        ui,
+        &mut is_open,
+        ph::CLOCK_CLOCKWISE,
+        "Crons",
+        |ui| {
+            if v.cron.is_some() && w::icon_button(ui, ph::PLUS, "Add cron job…", false).clicked()
+            {
+                reqs.borrow_mut().push(Request::CronJob(0, None));
+            }
+            ui.label(w::meta(&summary));
+        },
+        |ui| {
+            if needs(ui, v, Section::Cron) {
+                return;
+            }
+            let Some(c) = &v.cron else {
+                ui.label(w::faint("Collected only while this section is open."));
+                return;
+            };
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (ti, t) in c.tabs.iter().enumerate() {
+                if ti > 0 {
+                    ui.add_space(6.0);
+                }
+                ui.label(w::faint(format!("CRONTAB · {}", t.user)));
+                if t.jobs.is_empty() {
+                    ui.label(w::faint("No jobs."));
+                }
+                for j in &t.jobs {
+                    let resp = click_row(ui, (&j.schedule, 96.0), &j.command, j.enabled, "")
+                        .on_hover_text(format!(
+                            "{} {}\n\nClick for actions",
+                            j.schedule, j.command
+                        ));
+                    w::row_menu(&resp, |ui| {
+                        let pick = |r: Request, ui: &mut Ui| {
+                            reqs.borrow_mut().push(r);
+                            ui.close();
+                        };
+                        let job: &CronJob = j;
+                        if ui.button(format!("{}  Edit…", ph::PENCIL_SIMPLE)).clicked() {
+                            pick(Request::CronJob(ti, Some(job.clone())), ui);
+                        }
+                        if job.enabled {
+                            if ui.button(format!("{}  Disable", ph::PAUSE)).clicked() {
+                                pick(
+                                    Request::Run(SrvAction::Crontab(Box::new(
+                                        t.set_enabled(job, false),
+                                    ))),
+                                    ui,
+                                );
+                            }
+                        } else if ui.button(format!("{}  Enable", ph::PLAY)).clicked() {
+                            pick(
+                                Request::Run(SrvAction::Crontab(Box::new(
+                                    t.set_enabled(job, true),
+                                ))),
+                                ui,
+                            );
+                        }
+                        if ui
+                            .button(format!("{}  Run now in terminal", ph::TERMINAL))
+                            .on_hover_text("Typed into the terminal; press Enter to run it")
+                            .clicked()
+                        {
+                            pick(Request::Type(job.command.clone()), ui);
+                        }
+                        ui.separator();
+                        if ui
+                            .button(RichText::new(format!("{}  Delete…", ph::TRASH)).color(ERR))
+                            .clicked()
+                        {
+                            pick(
+                                Request::Run(SrvAction::Crontab(Box::new(t.delete(job)))),
+                                ui,
+                            );
+                        }
+                    });
+                }
+            }
+            ui.add_space(4.0);
+            if ui
+                .link(RichText::new(format!("{} Add job…", ph::PLUS)).size(11.5))
+                .clicked()
+            {
+                reqs.borrow_mut().push(Request::CronJob(0, None));
+            }
+        },
+    );
+    hu.open.insert("crons", is_open);
+    hu.requests.extend(reqs.into_inner());
+}
+
+/// Programs and commands run at boot or login that are not services: desktop autostart
+/// entries, /etc/rc.local and @reboot cron jobs (protocol §17).
+fn startup(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
+    use sw_core::cron::StartupOp;
+    let mut is_open = open(hu, "startup");
+    let summary = v.cron.as_ref().map_or_else(String::new, |c| {
+        plural(
+            c.autostart.len() + usize::from(c.rc_local.is_some()) + reboot(c).len(),
+            "item",
+        )
+    });
+    let mut reqs = Vec::new();
+    section(
+        ui,
+        &mut is_open,
+        ph::ROCKET_LAUNCH,
+        "Startup",
+        |ui| {
+            ui.label(w::meta(&summary));
+        },
+        |ui| {
+            if needs(ui, v, Section::Cron) {
+                return;
+            }
+            let Some(c) = &v.cron else {
+                ui.label(w::faint("Collected only while this section is open."));
+                return;
+            };
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let run = |op: StartupOp| Request::Run(SrvAction::Startup(Box::new(op)));
+            let jobs = reboot(c);
+            if c.autostart.is_empty() && c.rc_local.is_none() && jobs.is_empty() {
+                ui.label(w::faint(
+                    "Nothing starts at boot or login besides services.",
+                ));
+            }
+            for a in &c.autostart {
+                let scope = if a.user_path.is_some() && !a.user_stub {
+                    "login"
+                } else {
+                    "login · all users"
+                };
+                let resp = click_row(ui, ("", 0.0), &a.name, a.enabled, scope).on_hover_text(
+                    format!(
+                        "{}\n{}\n\nDesktop autostart: runs when a graphical session starts.\nClick for actions",
+                        sw_core::logs::sanitize(&a.exec),
+                        a.user_path.as_deref().or(a.system_path.as_deref()).unwrap_or_default()
+                    ),
+                );
+                w::row_menu(&resp, |ui| {
+                    let mut picked = None;
+                    let entry = || a.clone();
+                    let home = || c.home.clone();
+                    if a.enabled {
+                        if ui
+                            .button(format!("{}  Disable for {}", ph::PAUSE, user_of(c)))
+                            .clicked()
+                        {
+                            picked = Some(run(StartupOp::AutostartOff {
+                                entry: entry(),
+                                home: home(),
+                            }));
+                        }
+                    } else if ui.button(format!("{}  Enable", ph::PLAY)).clicked() {
+                        picked = Some(run(StartupOp::AutostartOn {
+                            entry: entry(),
+                            home: home(),
+                        }));
+                    }
+                    ui.separator();
+                    let path = match (&a.user_path, &a.system_path) {
+                        (Some(p), _) if !a.user_stub => Some(p),
+                        (_, s) => s.as_ref(),
+                    };
+                    if let Some(p) = path
+                        && ui
+                            .button(RichText::new(format!("{}  Delete {p}…", ph::TRASH)).color(ERR))
+                            .clicked()
+                    {
+                        picked = Some(run(StartupOp::AutostartDelete { path: p.clone() }));
+                    }
+                    if let Some(r) = picked {
+                        reqs.push(r);
+                        ui.close();
+                    }
+                });
+            }
+            if let Some(rc) = &c.rc_local {
+                let what = if rc.lines.is_empty() {
+                    "(no commands)".to_owned()
+                } else {
+                    rc.lines.join(" ; ")
+                };
+                let resp = click_row(ui, ("rc.local", 96.0), &what, rc.executable, "boot")
+                    .on_hover_text(format!(
+                        "/etc/rc.local — runs as root at boot while it is executable\n\n{}",
+                        sw_core::logs::sanitize(&rc.lines.join("\n"))
+                    ));
+                w::row_menu(&resp, |ui| {
+                    let (icon, label) = if rc.executable {
+                        (ph::PAUSE, "Disable (chmod -x)")
+                    } else {
+                        (ph::PLAY, "Enable (chmod +x)")
+                    };
+                    if ui.button(format!("{icon}  {label}")).clicked() {
+                        reqs.push(run(StartupOp::RcLocal {
+                            enable: !rc.executable,
+                        }));
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("{}  Open in terminal", ph::TERMINAL))
+                        .clicked()
+                    {
+                        reqs.push(Request::Type("sudoedit /etc/rc.local".into()));
+                        ui.close();
+                    }
+                });
+            }
+            for (ti, t, j) in jobs {
+                let resp = click_row(ui, ("@reboot", 96.0), &j.command, j.enabled, &t.user)
+                    .on_hover_text(format!(
+                        "{} {}\n\nCron job in {}'s crontab, run at boot.\nClick for actions",
+                        j.schedule, j.command, t.user
+                    ));
+                w::row_menu(&resp, |ui| {
+                    let mut picked = None;
+                    if ui.button(format!("{}  Edit…", ph::PENCIL_SIMPLE)).clicked() {
+                        picked = Some(Request::CronJob(ti, Some(j.clone())));
+                    }
+                    let (icon, label) = if j.enabled {
+                        (ph::PAUSE, "Disable")
+                    } else {
+                        (ph::PLAY, "Enable")
+                    };
+                    if ui.button(format!("{icon}  {label}")).clicked() {
+                        picked = Some(Request::Run(SrvAction::Crontab(Box::new(
+                            t.set_enabled(j, !j.enabled),
+                        ))));
+                    }
+                    ui.separator();
+                    if ui
+                        .button(RichText::new(format!("{}  Delete…", ph::TRASH)).color(ERR))
+                        .clicked()
+                    {
+                        picked = Some(Request::Run(SrvAction::Crontab(Box::new(t.delete(j)))));
+                    }
+                    if let Some(r) = picked {
+                        reqs.push(r);
+                        ui.close();
+                    }
+                });
+            }
+        },
+    );
+    hu.open.insert("startup", is_open);
+    hu.requests.extend(reqs);
+}
+
+/// @reboot jobs of every crontab: (crontab index, crontab, job).
+fn reboot(
+    c: &sw_core::cron::Cron,
+) -> Vec<(usize, &sw_core::cron::CronTab, &sw_core::cron::CronJob)> {
+    c.tabs
+        .iter()
+        .enumerate()
+        .flat_map(|(ti, t)| t.jobs.iter().map(move |j| (ti, t, j)))
+        .filter(|(_, _, j)| j.schedule == "@reboot")
+        .collect()
+}
+
+fn user_of(c: &sw_core::cron::Cron) -> &str {
+    c.tabs.first().map_or("this user", |t| t.user.as_str())
 }
 
 /// Right-click (or click) a service row: actions with confirmation, or a terminal command.

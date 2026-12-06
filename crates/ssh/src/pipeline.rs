@@ -102,6 +102,7 @@ impl Pipeline {
             Section::F2b => out.push(EventKind::Jails(parse::parse_f2b(p))),
             Section::Auth => out.push(EventKind::Auth(parse::parse_auth(p))),
             Section::Timers => out.push(EventKind::Scheduled(parse::parse_timers(p))),
+            Section::Cron => out.push(EventKind::Cron(sw_core::cron::parse_cron(p))),
         }
     }
 

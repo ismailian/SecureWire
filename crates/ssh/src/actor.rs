@@ -29,6 +29,8 @@ use sw_core::config::ServiceMode;
 use sw_core::logs::Preset;
 
 const BACKOFF: [u32; 6] = [1, 2, 4, 8, 16, 30];
+/// Failed reconnects after a lost session before the host is closed (`EventKind::Gone`).
+const RECONNECT_TRIES: u32 = 3;
 const TERM_NAME: &str = "xterm-256color";
 
 pub(crate) struct Shared {
@@ -629,6 +631,8 @@ impl Actor {
     pub(crate) async fn run(mut self) {
         let mut ever_connected = false;
         let mut attempt = 0usize;
+        // Failed reconnects since the last lost session; at RECONNECT_TRIES the host is given up.
+        let mut lost_tries = 0u32;
         loop {
             self.emit(EventKind::State(ConnState::Connecting));
             let refused = Arc::new(AtomicBool::new(false));
@@ -636,6 +640,7 @@ impl Actor {
                 Ok(Some(handle)) => {
                     ever_connected = true;
                     attempt = 0;
+                    lost_tries = 0;
                     match self.session(handle).await {
                         End::Shutdown => return,
                         End::UserDisconnect => {
@@ -669,6 +674,11 @@ impl Actor {
                             return;
                         }
                         continue;
+                    }
+                    lost_tries += 1;
+                    if lost_tries >= RECONNECT_TRIES {
+                        self.emit(EventKind::Gone(msg));
+                        return;
                     }
                     self.emit(EventKind::Error(msg));
                 }

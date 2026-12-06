@@ -24,7 +24,7 @@ Status: design v0.1 — the source of truth for `crates/ssh` and `collector/coll
 - SSH multiplexes many **channels** over one transport (RFC 4254). Opening a channel costs one round-trip and no new handshake, so it is the unit we use for every independent stream.
 - Library: `russh` client (`client::Handle::channel_open_session()` per channel). Never open a second TCP connection to the same host.
 - Default server limits: OpenSSH `MaxSessions 10` caps channels per connection. Budget: ≤ 4 long-lived non-PTY channels + PTY tabs + 1–2 transient action channels. When we would exceed 10, queue actions on a single reusable "action" channel and warn when a user opens more terminal tabs than fit.
-- Keepalive: `russh` keepalive every 15 s, disconnect after 3 missed. Auto-reconnect with backoff 1, 2, 4, 8, 16, 30 s (cap). On reconnect: re-open collector + log channels; log channels resume from the last journal `__CURSOR` / last file line count so nothing is duplicated or lost.
+- Keepalive: `russh` keepalive every 15 s, disconnect after 3 missed. Auto-reconnect with backoff 1, 2, 4, 8, 16, 30 s (cap). After a lost session, **3 failed reconnects end the host** (`EventKind::Gone`, D-039): the app closes its tab, switching to the next host or, with none left, opening the Connect dialog with the reason. On reconnect: re-open collector + log channels; log channels resume from the last journal `__CURSOR` / last file line count so nothing is duplicated or lost.
 
 ## 2. Collector channel (ch #3)
 
@@ -93,7 +93,8 @@ The main loop sleeps with `read -t <time_to_next_due> line`, so a control comman
 | `fw` | slow 60 s | `$SUDO ufw status verbose` + `ufw show added` (re-run only when ufw's files change, §16) → else `$SUDO nft list ruleset` → else `$SUDO iptables -S` | 0–2 | sudo |
 | `f2b` | slow 60 s | `$SUDO fail2ban-client status` + `status <jail>` per jail | 1 + jails | sudo |
 | `auth` | 300 s | failed-login count buckets (see below) | 2 | journal read access |
-| `timers` | slow, only when expanded | `systemctl list-timers --all --no-pager --output=json` (fallback: plain) + `crontab -l` | 2 | — |
+| `timers` | slow, only when expanded | `systemctl list-timers --all --no-pager --output=json` (fallback: plain) | 1 | — |
+| `cron` | slow, only while Crons or Startup is expanded (starts OFF) | `crontab -l` (login user, + root's under sudo), `/etc/rc.local`, autostart `.desktop` files (§17) | 2–5 | — |
 
 Notes
 - CPU %, network/disk rates, and per-service CPU % are computed **client-side** from counter deltas over the remote `/proc/uptime` delta (immune to network jitter).
@@ -363,4 +364,37 @@ When ufw is installed but inactive, the frame is the kernel firewall's (`backend
 After the action the actor sends `NOW fw`. ufw's one-line answer ("Rules updated", "Rule deleted", "Could not delete non-existent rule") becomes a toast.
 
 **Lockout check** — before a change, the app evaluates ufw's rules (first match wins, then the default incoming policy) for a new TCP connection from `ssh=`'s client address to sshd's port (`ssh=`, else the port we dialled). A rule it can't evaluate (interface, unknown destination, app profile other than OpenSSH, source port) never counts as admitting, and a deny it can't evaluate counts as blocking. If ufw is active and the change turns "surely admitted" into "maybe not", the dialog shows a red warning. Enabling ufw adds the SSH allow rule when SSH isn't surely admitted. The current session is never cut: ufw keeps established connections.
+
+## 17. Crons and startup entries (v1.3)
+
+One section, `cron`, feeds both the **Crons** and the **Startup** sections of the WATCH panel; it is ON while either is expanded. Payload:
+
+```
+home /home/deploy                    ← the login user's home
+@@crontab deploy user                ← `crontab -l` of the login user, raw (edited as that user)
+…
+@@crontab root root                  ← only under sudo with a non-root login: root's crontab (edited via sudo)
+…
+@@rclocal x                          ← only when /etc/rc.local exists; x = executable, - = not; then its first 50 lines
+…
+@@desktop /etc/xdg/autostart/a.desktop          ← system autostart files first, then ~/.config/autostart;
+Name=… / Exec=… / Hidden=… / X-GNOME-Autostart-enabled=…   only these keys of the [Desktop Entry] group
+```
+
+Under sudo the collector runs as root, so the login user is `SUDO_USER` (home from `getent passwd`, else `$ETC/passwd`).
+
+**Parsing** (`core::cron`): a job is `@reboot|@yearly|@annually|@monthly|@weekly|@daily|@midnight|@hourly <cmd>` or five fields of `[A-Za-z0-9*/,-]` + a command; comments, blank and `NAME=value` lines are kept in the raw text but are not jobs. A job switched off from SecureWire is the line prefixed with `# disabled: `. Autostart entries are merged per file name: a user file overrides the system one; a user file without `Exec=` is a stub that only hides/shows it. Startup = autostart entries + rc.local + every `@reboot` job.
+
+**Changing** — server actions (§7), shown with the exact command first:
+
+| Operation | Command | Runs as |
+|---|---|---|
+| Add / edit / delete / disable / enable a cron job | `cur=$(crontab -l 2>/dev/null); if [ "$cur" != '<crontab as read>' ]; then echo '…changed…'; exit 1; fi; printf '%s\n' '<new crontab>' \| crontab -` | login user; root's crontab via sudo |
+| Disable autostart (user file) | `sed -i -e '/^Hidden=/d' -e '/^X-GNOME-Autostart-enabled=/d' -e '/^\[Desktop Entry\]/a Hidden=true' -- '<file>'` | login user |
+| Disable autostart (system entry) | `mkdir -p -- '~/.config/autostart' && printf '[Desktop Entry]\nHidden=true\n' > '<that>/<name>.desktop'` (per-user override) | login user |
+| Enable autostart | user file: the `sed` without the `a` line; stub over an enabled system file: `rm -f -- '<stub>'`; else copy the system file to the user's folder and strip the keys | login user |
+| Delete autostart | `rm -f -- '<file>'` | login user; system file via sudo |
+| rc.local | `chmod -x` / `chmod +x -- /etc/rc.local` | sudo |
+
+The whole crontab is written back, never patched by line number, and only if it still reads exactly as the client last saw it, so a change made meanwhile (another admin, `crontab -e`) is refused instead of lost. After every change the actor sends `NOW cron`.
 

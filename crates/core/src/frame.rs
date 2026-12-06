@@ -40,10 +40,12 @@ pub enum Section {
     F2b,
     Auth,
     Timers,
+    /// Crontabs + startup entries (protocol §17).
+    Cron,
 }
 
 impl Section {
-    pub const ALL: [Section; 15] = [
+    pub const ALL: [Section; 16] = [
         Section::Static,
         Section::Cpu,
         Section::Mem,
@@ -59,6 +61,7 @@ impl Section {
         Section::F2b,
         Section::Auth,
         Section::Timers,
+        Section::Cron,
     ];
 
     pub fn name(self) -> &'static str {
@@ -78,6 +81,7 @@ impl Section {
             Section::F2b => "f2b",
             Section::Auth => "auth",
             Section::Timers => "timers",
+            Section::Cron => "cron",
         }
     }
 

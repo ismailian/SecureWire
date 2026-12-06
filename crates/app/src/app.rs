@@ -52,6 +52,7 @@ struct HostEntry {
     output: Option<ActionOutput>,
     ports: crate::dialogs::PortsDialog,
     fw_rule: Option<crate::dialogs::FwRuleDialog>,
+    cron_job: Option<crate::dialogs::CronDialog>,
     /// Actions sent and not answered yet, by id.
     pending: HashMap<u64, Action>,
     /// The Files tab (opened on demand) and whether it is the visible central tab.
@@ -252,6 +253,7 @@ impl SecureWireApp {
             output: None,
             ports: Default::default(),
             fw_rule: None,
+            cron_job: None,
             pending: HashMap::new(),
             files: None,
             files_active: false,
@@ -395,6 +397,7 @@ impl SecureWireApp {
     }
 
     fn drain(&mut self) {
+        let mut gone = Vec::new();
         for ev in self.events.try_iter() {
             let Some(h) = self.hosts.iter_mut().find(|h| h.handle.id == ev.host) else {
                 continue;
@@ -423,6 +426,7 @@ impl SecureWireApp {
                     h.auth_prompt = Some(AuthPrompt::new(h.view.name.clone(), msg, method, key));
                 }
                 EventKind::Error(msg) => h.last_error = Some(msg),
+                EventKind::Gone(msg) => gone.push((h.handle.id, h.view.name.clone(), msg)),
                 EventKind::FsListing { id, result } => {
                     if let Some(f) = &mut h.files {
                         f.on_listing(id, result);
@@ -519,6 +523,17 @@ impl SecureWireApp {
                     let logs_visible = self.layout.bottom && h.ui.dock_tab == DockTab::Logs;
                     h.view.apply(kind, logs_visible);
                 }
+            }
+        }
+        // Lost and not coming back (3 failed reconnects): close the host; the next one
+        // becomes active, or with none left the Connect dialog opens.
+        for (id, name, msg) in gone {
+            if let Some(i) = self.hosts.iter().position(|h| h.handle.id == id) {
+                self.close_host(i);
+            }
+            if self.hosts.is_empty() {
+                self.connect.open_new();
+                self.connect.error = Some(format!("{name}: connection lost — {msg}"));
             }
         }
     }
@@ -642,7 +657,7 @@ impl SecureWireApp {
             let u = &h.ui;
             let left = |k| l.left && u.is_open(k);
             let right = |k| l.right && u.is_open(k);
-            let wanted: [(Section, bool); 14] = [
+            let wanted: [(Section, bool); 15] = [
                 (Section::Mem, left("mem")),
                 (Section::Net, left("net")),
                 (Section::Df, left("disk")),
@@ -661,6 +676,7 @@ impl SecureWireApp {
                 (Section::F2b, right("security")),
                 (Section::Auth, right("security")),
                 (Section::Timers, right("scheduled")),
+                (Section::Cron, right("crons") || right("startup")),
                 (Section::Ps, l.bottom && u.dock_tab == DockTab::Processes),
                 (Section::Cpu, true),
             ];
@@ -704,6 +720,17 @@ impl SecureWireApp {
                 }
                 crate::dialogs::FwRuleOutcome::Cancel => h.fw_rule = None,
                 crate::dialogs::FwRuleOutcome::None => {}
+            }
+            return;
+        }
+        if let Some(d) = &mut h.cron_job {
+            match d.show(ctx, &h.view) {
+                crate::dialogs::CronOutcome::Run(a) => {
+                    h.cron_job = None;
+                    self.request(Request::Run(a));
+                }
+                crate::dialogs::CronOutcome::Cancel => h.cron_job = None,
+                crate::dialogs::CronOutcome::None => {}
             }
             return;
         }
@@ -899,6 +926,9 @@ impl SecureWireApp {
                     Err(e) => msg = Some(e),
                     Ok(_) => self.send_action(idx, a),
                 }
+            }
+            Request::CronJob(tab, job) => {
+                h.cron_job = Some(crate::dialogs::CronDialog::new(tab, job));
             }
             Request::FwRule(d) => match (&h.view.firewall, h.view.ufw()) {
                 (_, Some(_)) => h.fw_rule = Some(crate::dialogs::FwRuleDialog::new(d)),
@@ -1330,6 +1360,7 @@ impl eframe::App for SecureWireApp {
             || h.confirm.is_some()
             || h.ports.open
             || h.fw_rule.is_some()
+            || h.cron_job.is_some()
             || self.cmd_palette.open;
         let files_modal = h.files.as_ref().is_some_and(|f| f.has_modal());
         let mut files_out = Vec::new();
@@ -1466,6 +1497,7 @@ impl SecureWireApp {
                     || h.auth_prompt.is_some()
                     || h.confirm.is_some()
                     || h.fw_rule.is_some()
+                    || h.cron_job.is_some()
                     || h.files.as_ref().is_some_and(|f| f.has_modal())
             });
         if self.updater.show(ui.ctx(), busy) {

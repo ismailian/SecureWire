@@ -3,6 +3,13 @@
 Each release's bullet lines become the "What's new" list in the app's update dialog
 (`packaging/latest-json.py` → `site/releases/latest.json`). Keep them short.
 
+## 1.3.0 — 2026-12-06
+
+- Crons section: see, add, edit, disable and delete cron jobs (yours, and root's with sudo).
+- Startup section: autostart programs, /etc/rc.local and @reboot jobs, each can be disabled or deleted.
+- A server that is powered off or gone is closed after 3 failed reconnects; the next host opens, or the Connect dialog.
+- Transfers in the Files tab are easier to read: more room per row.
+
 ## 1.2.0 — 2026-11-29
 
 - Manage the firewall (ufw): allow, deny, reject or rate-limit a port or an address, delete rules, enable or disable ufw, and pick the default for incoming connections.

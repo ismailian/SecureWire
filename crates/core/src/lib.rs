@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod alerts;
 pub mod config;
+pub mod cron;
 pub mod files;
 pub mod firewall;
 pub mod format;
