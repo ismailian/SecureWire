@@ -1,27 +1,28 @@
 {
-  "version": "1.2.0",
-  "date": "2026-11-29",
+  "version": "1.3.0",
+  "date": "2026-12-06",
   "notes": [
-    "Manage the firewall (ufw): allow, deny, reject or rate-limit a port or an address, delete rules, enable or disable ufw, and pick the default for incoming connections.",
-    "Block or unblock an IP in the firewall from the Traffic, Logs and Connections menus; allow a blocked port from the Listening sockets table.",
-    "SecureWire warns before a change that could lock SSH out, and allows SSH first when it enables ufw."
+    "Crons section: see, add, edit, disable and delete cron jobs (yours, and root's with sudo).",
+    "Startup section: autostart programs, /etc/rc.local and @reboot jobs, each can be disabled or deleted.",
+    "A server that is powered off or gone is closed after 3 failed reconnects; the next host opens, or the Connect dialog.",
+    "Transfers in the Files tab are easier to read: more room per row."
   ],
-  "page": "https://github.com/ismailian/SecureWire/releases/tag/v1.2.0",
+  "page": "https://github.com/ismailian/SecureWire/releases/tag/v1.3.0",
   "assets": {
     "windows-x86_64": {
-      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.2.0/securewire-v1.2.0-windows-x86_64-setup.exe",
-      "sha256": "00fbb983d9454aa022442c3f857aecd8f4c55095ee7acf073ca086e6bf0f92fb",
-      "size": 6980525
+      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.3.0/securewire-v1.3.0-windows-x86_64-setup.exe",
+      "sha256": "8f0ec17544c8da4543671e66200e38a5015381b77483bbb93416183b3ec78f52",
+      "size": 7011300
     },
     "linux-x86_64": {
-      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.2.0/securewire-v1.2.0-linux-x86_64.AppImage",
-      "sha256": "df173402b5c05e16efb2bfd9932a9f3f339ef99e65b2b11116c193920053e86a",
-      "size": 8919544
+      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.3.0/securewire-v1.3.0-linux-x86_64.AppImage",
+      "sha256": "cb85a6d285c285a42eb8df0f9f93b4bb7c40965e7db172f31d757565c963c2be",
+      "size": 8964600
     },
     "macos-aarch64": {
-      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.2.0/securewire-v1.2.0-macos-aarch64.dmg",
-      "sha256": "9c36e3043e675a7638f3ef846a5e40b2a80da51cfd3289605682cc1ff31920db",
-      "size": 7030727
+      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.3.0/securewire-v1.3.0-macos-aarch64.dmg",
+      "sha256": "3ea30aaa26594b994e2aa4180a06a079b92799a09ef27cb29cd289982af831c9",
+      "size": 7093315
     }
   }
 }
