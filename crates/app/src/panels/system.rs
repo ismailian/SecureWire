@@ -71,6 +71,9 @@ fn host(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
             );
             if let Some(i) = &v.info {
                 kv(ui, "Address", w::mono(&i.address, TX1));
+                if let Some(ip) = v.public_ip {
+                    kv(ui, "Public IP", w::mono(ip.to_string(), TX1));
+                }
                 ui.horizontal(|ui| {
                     ui.label(w::dim("Privileges"));
                     right(ui, |ui| match i.sudo {

@@ -62,15 +62,14 @@ pub fn section(
         pos2(rect.left() + 120.0, rect.top()),
         pos2(rect.right() - 8.0, rect.bottom()),
     );
-    ui.scope_builder(
+    // A child, not a scope: an empty summary must not move the cursor back up onto the header.
+    let mut s = ui.new_child(
         UiBuilder::new()
             .max_rect(right)
             .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            summary(ui);
-        },
     );
+    s.spacing_mut().item_spacing.x = 6.0;
+    summary(&mut s);
     if *open {
         egui::Frame::NONE
             .inner_margin(egui::Margin {

@@ -286,6 +286,8 @@ pub enum TunnelState {
 pub enum EventKind {
     State(ConnState),
     Connected(ConnInfo),
+    /// The server's public IP, asked once per connection (checkip.amazonaws.com from the server).
+    PublicIp(std::net::IpAddr),
     HostKeyPrompt {
         /// Which host (the jump host or the target).
         host: String,

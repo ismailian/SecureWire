@@ -67,7 +67,7 @@ Header: title, age of last fast sample, pause sampling, collapse all.
 
 | Section | Header summary | Body |
 |---|---|---|
-| Host | `up 41d 6h` | OS, kernel, hardware (vCPU · RAM · virt), address, privilege badge (`SUDO -n OK` / `NO SUDO` / `ROOT`). Static — fetched once. |
+| Host | `up 41d 6h` | OS, kernel, hardware (vCPU · RAM · virt), address, public IP (as the server sees it, protocol §4; hidden when unknown), privilege badge (`SUDO -n OK` / `NO SUDO` / `ROOT`). Static — fetched once. |
 | CPU | `load 0.42 0.51 0.48` | Big % (user/sys/iowait/steal breakdown), 2-min sparkline (60 × 2 s), per-core mini bars (grid of 4 columns; > 16 cores → show top 8 busiest + "all cores" toggle). |
 | Memory | `5.1 / 7.8 GiB` | RAM bar segmented used / cache, swap bar, legend with values. |
 | Disk | `1 > 80%` badge or `ok` | One row per real mount: path, used/total, bar (amber > 80 %, red > 90 %), I/O read/write rates. Click mount → palette action "Largest directories under …". |

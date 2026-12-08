@@ -164,6 +164,8 @@ ssh=198.51.100.24 50412 203.0.113.10 22
 
 The client uses this to pick collector mode (bash vs restart), enable/disable sections, decide which firewall backend to read, and label sudo-only features. Results are cached in memory per connection only.
 
+**Public IP:** next to the probe, one exec per connection runs `curl -fsS --max-time 5 https://checkip.amazonaws.com || wget -qO- -T 5 …` on the server (so the answer is the server's address, not ours). Output must parse as an IP address; anything else, no curl/wget, or no internet means the SYSTEM › Host "Public IP" row stays hidden. Not repeated until the next connection.
+
 ## 5. Visibility- and focus-driven collection
 
 The cheapest sample is the one never taken.

@@ -34,7 +34,6 @@ pub fn show(ui: &mut Ui, hosts: &[HostTab<'_>], active: usize, layout: &mut Layo
     let bar = ui.max_rect();
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(8.0);
 
         for (i, h) in hosts.iter().enumerate() {
             let on = i == active;

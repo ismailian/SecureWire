@@ -1222,7 +1222,7 @@ impl eframe::App for SecureWireApp {
         let act = Panel::top("topbar")
             .exact_size(38.0)
             .frame(bar(BG2).inner_margin(Margin {
-                left: 10,
+                left: 0,
                 right: 8,
                 top: 0,
                 bottom: 0,

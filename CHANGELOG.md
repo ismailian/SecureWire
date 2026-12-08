@@ -3,6 +3,12 @@
 Each release's bullet lines become the "What's new" list in the app's update dialog
 (`packaging/latest-json.py` → `site/releases/latest.json`). Keep them short.
 
+## 1.3.1 — 2026-12-08
+
+- The server's public IP is shown under its address in the Host section.
+- Fixed: the Security section's text overlapped its header when no security tool was installed.
+- Fixed: a gap before the first host tab in the top bar.
+
 ## 1.3.0 — 2026-12-06
 
 - Crons section: see, add, edit, disable and delete cron jobs (yours, and root's with sudo).

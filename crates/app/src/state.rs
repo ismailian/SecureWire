@@ -75,6 +75,7 @@ pub struct HostView {
     pub name: String,
     pub state: ConnState,
     pub info: Option<ConnInfo>,
+    pub public_ip: Option<std::net::IpAddr>,
     pub stat: HostStatic,
     pub cpu: Option<CpuSample>,
     pub cpu_hist: RingBuffer,
@@ -252,6 +253,7 @@ impl HostView {
             name: name.into(),
             state: ConnState::Connecting,
             info: None,
+            public_ip: None,
             stat: HostStatic::default(),
             cpu: None,
             cpu_hist: RingBuffer::new(HISTORY),
@@ -318,6 +320,7 @@ impl HostView {
             }
             EventKind::State(s) => self.state = s,
             EventKind::Connected(i) => self.info = Some(i),
+            EventKind::PublicIp(ip) => self.public_ip = Some(ip),
             EventKind::Static(s) => self.stat = s,
             EventKind::Cpu(c) => {
                 self.cpu_hist.push(c.total);

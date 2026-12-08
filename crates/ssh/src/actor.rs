@@ -1037,6 +1037,19 @@ impl Actor {
         }
         self.emit_link();
 
+        // Public IP as the server sees it; one exec per connection, silently skipped
+        // when the server has neither curl nor wget or no internet.
+        {
+            let (h, shared) = (handle.clone(), self.shared.clone());
+            tokio::spawn(async move {
+                const CMD: &str = "curl -fsS --max-time 5 https://checkip.amazonaws.com 2>/dev/null                     || wget -qO- -T 5 https://checkip.amazonaws.com 2>/dev/null";
+                let out = remote::run_exec(&h, CMD, None, None, Duration::from_secs(8), 64).await;
+                if let Some(ip) = out.ok().and_then(|(o, _)| o.trim().parse().ok()) {
+                    shared.emit(EventKind::PublicIp(ip));
+                }
+            });
+        }
+
         // Probe → sudo → collector run off this loop so the terminal stays responsive.
         self.collector_gen += 1;
         {

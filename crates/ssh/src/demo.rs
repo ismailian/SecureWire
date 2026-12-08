@@ -774,6 +774,7 @@ impl DemoHost {
                 fingerprint: "SHA256:demo-host-key-not-real".into(),
                 sudo: SudoMode::Root,
             }),
+            EventKind::PublicIp([203, 0, 113, 10].into()),
             // As probe.sh would report it: this connection as the server sees it.
             EventKind::Probe(sw_core::parse::parse_probe(
                 "uid=0\nuser=root\nbash=5.2.21(1)-release\nsudo=1\nsudo_n=1\nsystemd=1\njournal_read=1\n\
