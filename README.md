@@ -2,9 +2,9 @@
 
 # SecureWire
 
-A desktop SSH workstation for people who look after their own Linux servers. It puts an interactive terminal in the middle, with live panels around it for the things you would otherwise type every time: `free -h`, `df -h`, `who`, `systemctl status`, `journalctl -u`, `ufw status`, `fail2ban-client status`…
+A desktop SSH workstation for people who look after their own Linux (and Windows) servers. It puts an interactive terminal in the middle, with live panels around it for the things you would otherwise type every time: `free -h`, `df -h`, `who`, `systemctl status`, `journalctl -u`, `ufw status`, `fail2ban-client status`…
 
-Rust · egui · russh · alacritty_terminal. Windows, Linux and macOS clients; Linux servers.
+Rust · egui · russh · alacritty_terminal. Windows, Linux and macOS clients; Linux servers, and Windows servers with OpenSSH Server (PowerShell, no install).
 
 **Website and docs:** https://securewire-app.pages.dev/
 
