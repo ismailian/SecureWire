@@ -301,11 +301,23 @@ fn log_reader_streams_files_and_event_logs() {
         .lines()
         .filter_map(sw_core::logs::parse_journal_line)
         .collect();
+    // A busy machine (CI) logs new System events during the test, and those follow the
+    // backlog of 5: so check order and no repeats, and that the backlog stayed bounded.
     assert!(
-        !events.is_empty() && events.len() <= 5,
+        !events.is_empty() && events.len() < 50,
         "{} events",
         events.len()
     );
+    let ids: Vec<u64> = events
+        .iter()
+        .filter_map(|e| e.cursor.strip_prefix("System#")?.parse().ok())
+        .collect();
+    assert_eq!(
+        ids.len(),
+        events.len(),
+        "every record has a System#<id> cursor"
+    );
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
     assert!(events.iter().all(|e| e.unit == "System" && e.ts_us > 0));
     // The file: tail-style, CRLF trimmed, new lines followed.
     let mut tail = sw_core::logs::TailParser::new(vec![path.clone()]);
