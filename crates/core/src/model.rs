@@ -313,23 +313,36 @@ impl Firewall {
 
     /// Whether an ALLOW rule mentions this port (best effort; used for alerts only).
     pub fn allows_port(&self, port: u16) -> bool {
+        // Windows Firewall: the editable rules are only in `ufw` (`rules` has the others).
+        let editable = self.backend == "windows"
+            && self.ufw.as_ref().is_some_and(|u| {
+                u.parsed().any(|r| {
+                    r.verdict.admits()
+                        && r.to
+                            .port
+                            .as_deref()
+                            .is_some_and(|p| crate::firewall::ports_contain(p, port))
+                })
+            });
         let p = port.to_string();
-        self.rules
-            .iter()
-            .filter(|r| {
-                let a = r.action.to_ascii_uppercase();
-                a.starts_with("ALLOW") || a.starts_with("LIMIT") || a == "ACCEPT"
-            })
-            .any(|r| {
-                r.to.split(['/', ' ', ',', ':']).any(|t| t == p)
-                    || r.to.split(['/', ' ']).any(|t| {
-                        t.split_once(':').is_some_and(|(a, b)| {
-                            a.parse::<u16>().is_ok_and(|a| {
-                                b.parse::<u16>().is_ok_and(|b| (a..=b).contains(&port))
+        editable
+            || self
+                .rules
+                .iter()
+                .filter(|r| {
+                    let a = r.action.to_ascii_uppercase();
+                    a.starts_with("ALLOW") || a.starts_with("LIMIT") || a == "ACCEPT"
+                })
+                .any(|r| {
+                    r.to.split(['/', ' ', ',', ':']).any(|t| t == p)
+                        || r.to.split(['/', ' ']).any(|t| {
+                            t.split_once(':').is_some_and(|(a, b)| {
+                                a.parse::<u16>().is_ok_and(|a| {
+                                    b.parse::<u16>().is_ok_and(|b| (a..=b).contains(&port))
+                                })
                             })
                         })
-                    })
-            })
+                })
     }
 }
 

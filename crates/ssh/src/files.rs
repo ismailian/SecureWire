@@ -23,16 +23,28 @@ const CHUNK: usize = 64 * 1024;
 /// Progress events at most this often per transfer.
 const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 
-/// List one directory (empty path = home).
+/// List one directory (empty path = home). Windows: `ls.ps1`, paths as `/C:/…`, `/` = drives.
 pub(crate) async fn list<H: client::Handler>(
     h: &Handle<H>,
     path: &str,
+    windows: bool,
 ) -> Result<fs::Listing, String> {
-    let cmd = fs::listing_command(path)?;
+    let (cmd, script) = if windows {
+        if !(path.is_empty() || path == "/" || sw_core::windows::win_path(path).is_some()) {
+            return Err(format!("Not a Windows path: {path:?}"));
+        }
+        let arg = sw_core::windows::ps_quote(path);
+        (
+            collector::win::bootstrap(&arg),
+            collector::win::stdin(collector::win::LS),
+        )
+    } else {
+        (fs::listing_command(path)?, collector::LS.to_owned())
+    };
     let fut = async {
         let mut ch = h.channel_open_session().await.map_err(|e| e.to_string())?;
         ch.exec(false, cmd).await.map_err(|e| e.to_string())?;
-        ch.data(collector::LS.as_bytes())
+        ch.data(script.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
         ch.eof().await.map_err(|e| e.to_string())?;
@@ -246,15 +258,25 @@ pub(crate) async fn run<H: client::Handler>(
     spec: TransferSpec,
     cancel: Arc<Notify>,
     mut rep: Reporter,
+    windows: bool,
 ) {
     // A partly written local file is removed when the download fails or is cancelled.
     let mut partial: Option<PathBuf> = None;
     let result = match spec {
         TransferSpec::Upload { items, remote_dir } => {
-            upload(&h, items, &remote_dir, &cancel, &mut rep).await
+            upload(&h, items, &remote_dir, &cancel, &mut rep, windows).await
         }
         TransferSpec::Download { items, local_dir } => {
-            download(&h, items, &local_dir, &cancel, &mut rep, &mut partial).await
+            download(
+                &h,
+                items,
+                &local_dir,
+                &cancel,
+                &mut rep,
+                &mut partial,
+                windows,
+            )
+            .await
         }
     };
     let state = match result {
@@ -369,8 +391,13 @@ async fn upload<H: client::Handler>(
     remote_dir: &str,
     cancel: &Notify,
     rep: &mut Reporter,
+    windows: bool,
 ) -> Result<Vec<String>, String> {
-    let cmd = fs::scp_sink_command(remote_dir)?;
+    let cmd = if windows {
+        sw_core::windows::scp_sink_command(remote_dir)?
+    } else {
+        fs::scp_sink_command(remote_dir)?
+    };
     let (steps, total, skipped) = tokio::task::spawn_blocking(move || plan(items))
         .await
         .map_err(|e| e.to_string())??;
@@ -446,6 +473,7 @@ async fn download<H: client::Handler>(
     cancel: &Notify,
     rep: &mut Reporter,
     partial: &mut Option<PathBuf>,
+    windows: bool,
 ) -> Result<Vec<String>, String> {
     // Folder sizes come from `du` so the progress bar has a total.
     let mut total: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
@@ -455,14 +483,32 @@ async fn download<H: client::Handler>(
         .map(|i| i.remote.as_str())
         .collect();
     if !dirs.is_empty() {
-        let q: Vec<String> = dirs
-            .iter()
-            .map(|d| sw_core::shell::shell_quote(d))
-            .collect();
-        let cmd = format!("du -sk -- {} 2>/dev/null", q.join(" "));
-        if let Ok((out, _)) =
+        let sizes = if windows {
+            let owned: Vec<String> = dirs.iter().map(|d| (*d).to_owned()).collect();
+            match sw_core::windows::sizes_command(&owned) {
+                Ok(c) => {
+                    let script = collector::win::stdin(&c);
+                    remote::run_exec(
+                        h,
+                        &collector::win::bootstrap(""),
+                        Some(&script),
+                        None,
+                        Duration::from_secs(60),
+                        64 * 1024,
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            let q: Vec<String> = dirs
+                .iter()
+                .map(|d| sw_core::shell::shell_quote(d))
+                .collect();
+            let cmd = format!("du -sk -- {} 2>/dev/null", q.join(" "));
             remote::run_exec(h, &cmd, None, None, Duration::from_secs(30), 64 * 1024).await
-        {
+        };
+        if let Ok((out, _)) = sizes {
             total += out
                 .lines()
                 .filter_map(|l| l.split_whitespace().next()?.parse::<u64>().ok())
@@ -474,7 +520,11 @@ async fn download<H: client::Handler>(
     rep.tick(true);
     let mut warnings = Vec::new();
     for item in items {
-        let cmd = fs::scp_source_command(&item.remote)?;
+        let cmd = if windows {
+            sw_core::windows::scp_source_command(&item.remote)?
+        } else {
+            fs::scp_source_command(&item.remote)?
+        };
         let mut io = Io::open(h, cmd).await?;
         let r = tokio::select! {
             r = receive(&mut io, local_dir, &item.local_name, rep, partial, &mut warnings) => r,

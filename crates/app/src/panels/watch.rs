@@ -53,10 +53,21 @@ fn open(hu: &mut HostUi, key: &'static str) -> bool {
 
 fn needs(ui: &mut Ui, v: &HostView, s: Section) -> bool {
     match v.section_errors.get(&s).map(String::as_str) {
+        Some("needs-sudo") if v.is_windows() => {
+            ui.label(w::faint(
+                "Needs an administrator: connect with an account in Administrators.",
+            ));
+            true
+        }
         Some("needs-sudo") => {
             ui.label(w::faint(
                 "Needs sudo — click \"no sudo\" in the status bar to enter the password.",
             ));
+            true
+        }
+        // fail2ban, crontabs and autostart entries don't exist on Windows.
+        Some("missing") if v.is_windows() => {
+            ui.label(w::faint("Linux only: not available on Windows hosts."));
             true
         }
         Some("unavailable") => {
@@ -273,19 +284,28 @@ fn firewall(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
             }
             match (&v.firewall, v.section_errors.get(&Section::Fw)) {
                 (Some(f), _) if f.active && f.accepts_all() => {
-                    w::badge(ui, &format!("{} · accepts all", f.backend), WARN, WARN_DIM)
+                    w::badge(ui, &format!("{} · accepts all", fw_name(f)), WARN, WARN_DIM)
                         .on_hover_text(
                             "Active, but the default incoming policy accepts everything",
                         );
                 }
                 (Some(f), _) if f.active => {
-                    w::badge(ui, &format!("{} active", f.backend), OK, OK_DIM);
+                    w::badge(ui, &format!("{} active", fw_name(f)), OK, OK_DIM);
                 }
                 (Some(f), _) => {
-                    w::badge(ui, &format!("{} inactive", f.backend), WARN, WARN_DIM);
+                    w::badge(ui, &format!("{} inactive", fw_name(f)), WARN, WARN_DIM);
                 }
                 (None, Some(c)) if c == "needs-sudo" => {
-                    w::badge(ui, "needs sudo", WARN, WARN_DIM);
+                    w::badge(
+                        ui,
+                        if v.is_windows() {
+                            "needs admin"
+                        } else {
+                            "needs sudo"
+                        },
+                        WARN,
+                        WARN_DIM,
+                    );
                 }
                 _ => {
                     ui.label(w::meta("—"));
@@ -317,8 +337,8 @@ fn firewall(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
                         if k == "Incoming" && ufw_active {
                             let r = ui
                                 .add(egui::Label::new(text).sense(Sense::click()))
-                                .on_hover_text("Change ufw's default for incoming connections");
-                            policy_menu(&r, val, &mut reqs.borrow_mut());
+                                .on_hover_text("Change the default for incoming connections");
+                            policy_menu(&r, val, f.backend == "windows", &mut reqs.borrow_mut());
                         } else {
                             ui.label(text);
                         }
@@ -343,7 +363,9 @@ fn firewall(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
             let age = v
                 .age_s(Section::Fw)
                 .map_or(String::new(), |a| format!(" · read {a:.0}s ago"));
-            let how = if ufw.is_some() {
+            let how = if f.backend == "windows" {
+                "Windows Firewall as administrator · every 60s"
+            } else if ufw.is_some() {
                 "ufw via sudo · re-read when its rules change"
             } else {
                 "Read via sudo · every 60s"
@@ -355,27 +377,45 @@ fn firewall(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
     hu.requests.extend(reqs.into_inner());
 }
 
+/// "ufw", "nftables", "iptables" or "Windows Firewall".
+fn fw_name(f: &sw_core::model::Firewall) -> &str {
+    if f.backend == "windows" {
+        "Windows Firewall"
+    } else {
+        &f.backend
+    }
+}
+
 /// Rules the kernel enforces (nftables / iptables, or ufw's table when it can't be edited).
 fn kernel_rules(ui: &mut Ui, f: &sw_core::model::Firewall) {
     if f.rules.is_empty() {
         ui.label(w::faint("No rules."));
         return;
     }
-    egui::Grid::new("fw-rules")
-        .num_columns(3)
-        .spacing(vec2(10.0, 2.0))
-        .show(ui, |ui| {
-            for h in ["To", "Action", "From"] {
-                ui.label(w::faint(h));
-            }
-            ui.end_row();
-            for r in f.rules.iter().take(40) {
-                ui.label(w::mono(&r.to, TX1));
-                ui.label(w::mono(&r.action, verdict_color(&r.action)));
-                ui.label(w::mono(&r.from, TX2));
-                ui.end_row();
-            }
-        });
+    // Fixed, truncated columns: Windows rules carry program paths and address lists, and
+    // one unbounded cell would widen the whole panel off the screen.
+    let full = ui.available_width();
+    let (to_w, act_w) = ((full * 0.45).max(72.0), 58.0);
+    let from_w = (full - to_w - act_w - 12.0).max(40.0);
+    let row = |ui: &mut Ui, to: RichText, act: RichText, from: RichText| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            w::cell(ui, to_w, egui::Label::new(to).truncate());
+            w::cell(ui, act_w, egui::Label::new(act).truncate());
+            w::cell(ui, from_w, egui::Label::new(from).truncate());
+        })
+    };
+    row(ui, w::faint("To"), w::faint("Action"), w::faint("From"));
+    for r in f.rules.iter().take(40) {
+        row(
+            ui,
+            w::mono(&r.to, TX1),
+            w::mono(&r.action, verdict_color(&r.action)),
+            w::mono(&r.from, TX2),
+        )
+        .response
+        .on_hover_text(format!("{} · {} · from {}", r.to, r.action, r.from));
+    }
     if f.rules.len() > 40 {
         ui.label(w::faint(format!("… {} more rules", f.rules.len() - 40)));
     }
@@ -390,7 +430,15 @@ fn ufw_rules(
     reqs: &mut Vec<Request>,
 ) {
     use sw_core::firewall::FwOp;
-    if !u.active {
+    let windows = f.backend == "windows";
+    if !u.active && windows {
+        ui.horizontal_wrapped(|ui| {
+            w::dot(ui, WARN);
+            ui.label(w::dim(
+                "Windows Firewall is off: nothing filters incoming connections.",
+            ));
+        });
+    } else if !u.active {
         ui.horizontal_wrapped(|ui| {
             w::dot(ui, WARN);
             let now = if f.backend == "ufw" {
@@ -405,7 +453,9 @@ fn ufw_rules(
             ui.add_space(4.0);
         }
     }
-    let header = if u.active {
+    let header = if windows {
+        "RULES · block rules win over allow rules"
+    } else if u.active {
         "RULES · first match wins"
     } else {
         "UFW RULES · applied once enabled"
@@ -461,6 +511,12 @@ fn ufw_rules(
     if u.rules.len() > 60 {
         ui.label(w::faint(format!("… {} more rules", u.rules.len() - 60)));
     }
+    if windows && !f.rules.is_empty() {
+        // Program rules, address lists, keywords (LocalSubnet …): shown, not edited here.
+        ui.add_space(4.0);
+        ui.label(w::faint("OTHER ENABLED RULES · read-only"));
+        kernel_rules(ui, f);
+    }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if ui
@@ -472,14 +528,33 @@ fn ufw_rules(
         right(ui, |ui| {
             if u.active {
                 if ui
-                    .link(RichText::new("Disable ufw…").size(11.5).color(ERR))
-                    .on_hover_text("ufw disable")
+                    .link(
+                        RichText::new(if windows {
+                            "Disable firewall…"
+                        } else {
+                            "Disable ufw…"
+                        })
+                        .size(11.5)
+                        .color(ERR),
+                    )
+                    .on_hover_text(if windows {
+                        "Turn Windows Firewall off on every profile"
+                    } else {
+                        "ufw disable"
+                    })
                     .clicked()
                 {
                     reqs.push(Request::Run(SrvAction::firewall(FwOp::Disable)));
                 }
             } else if ui
-                .link(RichText::new(format!("{} Enable ufw…", ph::POWER)).size(11.5))
+                .link(
+                    RichText::new(format!(
+                        "{} Enable {}…",
+                        ph::POWER,
+                        if windows { "firewall" } else { "ufw" }
+                    ))
+                    .size(11.5),
+                )
                 .on_hover_text("Shows the exact command first; allows SSH if no rule does")
                 .clicked()
             {
@@ -489,8 +564,9 @@ fn ufw_rules(
     });
 }
 
-/// Click on the incoming policy: pick ufw's default for incoming connections.
-fn policy_menu(resp: &egui::Response, current: &str, reqs: &mut Vec<Request>) {
+/// Click on the incoming policy: pick the default for incoming connections (Windows
+/// Firewall has block and allow only).
+fn policy_menu(resp: &egui::Response, current: &str, windows: bool, reqs: &mut Vec<Request>) {
     use sw_core::firewall::{FwOp, Verdict};
     w::row_menu(resp, |ui| {
         for (vd, text) in [
@@ -498,6 +574,9 @@ fn policy_menu(resp: &egui::Response, current: &str, reqs: &mut Vec<Request>) {
             (Verdict::Reject, "Reject incoming by default (refuse)"),
             (Verdict::Allow, "Allow incoming by default"),
         ] {
+            if windows && vd == Verdict::Reject {
+                continue;
+            }
             let on = current == vd.word();
             let label = if vd == Verdict::Allow {
                 RichText::new(text).color(ERR)
@@ -548,8 +627,13 @@ fn security(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
             ui.add_space(6.0);
             ui.label(w::faint("FAILED SSH LOGINS · 24H"));
             match &v.auth {
+                None if needs(ui, v, Section::Auth) => {}
                 None => {
-                    ui.label(w::faint("Waiting for the journal read (every 5 min)…"));
+                    ui.label(w::faint(if v.is_windows() {
+                        "Waiting for the Security event log read (every 5 min)…"
+                    } else {
+                        "Waiting for the journal read (every 5 min)…"
+                    }));
                 }
                 Some(a) => {
                     let mut rb = RingBuffer::new(48);
@@ -604,7 +688,10 @@ fn scheduled(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
     let summary = v
         .scheduled
         .as_ref()
-        .map(|s| format!("{} timers", s.timers.len()))
+        .map(|s| {
+            let what = if v.is_windows() { "task" } else { "timer" };
+            plural(s.timers.len(), what)
+        })
         .unwrap_or_default();
     section(
         ui,
@@ -620,13 +707,22 @@ fn scheduled(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
                 return;
             };
             ui.spacing_mut().item_spacing.y = 3.0;
+            // Fixed columns: Windows task paths are long and must not widen the panel.
+            let full = ui.available_width();
+            let next_w = 76.0;
             for t in s.timers.iter().take(30) {
+                let name = t.unit.trim_end_matches(".timer");
+                let next = t
+                    .next_in_s
+                    .map_or("—".into(), |n| format!("in {}", format::duration(n)));
                 ui.horizontal(|ui| {
-                    ui.label(w::mono(t.unit.trim_end_matches(".timer"), TX0));
+                    w::cell(
+                        ui,
+                        (full - next_w - 6.0).max(40.0),
+                        egui::Label::new(w::mono(name, TX0)).truncate(),
+                    )
+                    .on_hover_text(name);
                     right(ui, |ui| {
-                        let next = t
-                            .next_in_s
-                            .map_or("—".into(), |n| format!("in {}", format::duration(n)));
                         ui.label(w::meta(next));
                     });
                 });

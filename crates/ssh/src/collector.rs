@@ -98,10 +98,10 @@ pub fn unit_watch_command(units: &[String], sudo: &str) -> Option<String> {
 }
 
 /// Control lines to bring a fresh collector to the client's current state.
-pub fn replay(sections: &[(Section, bool)], services: &[String]) -> Vec<String> {
+pub fn replay(sections: &[(Section, bool)], services: &[String], windows: bool) -> Vec<String> {
     let mut out: Vec<String> = sections.iter().map(|&(s, on)| on_off(s, on)).collect();
     if !services.is_empty() {
-        out.push(svc(services));
+        out.push(svc(services, windows));
     }
     out
 }
@@ -123,10 +123,18 @@ pub fn tiers(t: Throttle) -> [String; 3] {
     ]
 }
 
-/// `SVC` with only valid unit names (the script re-validates).
-pub fn svc(units: &[String]) -> String {
+/// `SVC` with only valid unit names (the script re-validates): systemd units, or Windows
+/// service names on a Windows host.
+pub fn svc(units: &[String], windows: bool) -> String {
+    let valid = |u: &&String| {
+        if windows {
+            sw_core::windows::is_valid_service(u)
+        } else {
+            is_valid_unit(u)
+        }
+    };
     let mut s = String::from("SVC");
-    for u in units.iter().filter(|u| is_valid_unit(u)) {
+    for u in units.iter().filter(valid) {
         s.push(' ');
         s.push_str(u);
     }
@@ -167,9 +175,16 @@ mod tests {
         );
         assert_eq!(on_off(Section::Df, false), "OFF df");
         assert_eq!(
-            svc(&["nginx.service".into(), "x; rm -rf /".into(), "-bad".into()]),
+            svc(
+                &["nginx.service".into(), "x; rm -rf /".into(), "-bad".into()],
+                false
+            ),
             "SVC nginx.service"
         );
+        // Each platform's own names: `$` is a Windows service name, never a systemd unit.
+        let both: Vec<String> = vec!["sshd".into(), "MSSQL$SQLEXPRESS".into()];
+        assert_eq!(svc(&both, false), "SVC sshd");
+        assert_eq!(svc(&both, true), "SVC sshd MSSQL$SQLEXPRESS");
         assert_eq!(tiers(Throttle::Hidden)[2], "TIER slow 0");
     }
 }
@@ -211,16 +226,27 @@ pub fn sudo_prefix(p: Priv) -> &'static str {
 /// The exact command line a server action runs as (protocol §7), shown verbatim in the
 /// confirm dialog. `sh -c` makes the `2>&1` and any pipes apply to the whole command under
 /// sudo; the sudo password (Password mode) goes on the channel's stdin, never in this line.
+///
+/// On a Windows host (`windows`) it is the PowerShell the action runs (`core::windows`); the
+/// actor wraps it in [`sw_core::windows::action_script`] and runs it through [`win::bootstrap`].
 pub fn action_line(
     action: &sw_core::actions::Action,
     sudo: crate::api::SudoMode,
+    windows: bool,
 ) -> Result<String, String> {
-    let cmd = action.command()?;
     let p = if action.as_user() {
         Priv::None
     } else {
         Priv::from_sudo(sudo)
     };
+    if windows {
+        let cmd = sw_core::windows::action_command(action)?;
+        if p == Priv::None && !action.works_unprivileged() {
+            return Err("This action needs an administrator: connect as one (elevated)".into());
+        }
+        return Ok(cmd);
+    }
+    let cmd = action.command()?;
     if p == Priv::None && !action.works_unprivileged() {
         return Err("This action needs sudo — click \"no sudo\" in the status bar".into());
     }
@@ -300,25 +326,91 @@ mod action_tests {
     fn action_lines_per_privilege() {
         let a = Action::ServiceRestart("nginx.service".into());
         assert_eq!(
-            action_line(&a, SudoMode::Root).unwrap(),
+            action_line(&a, SudoMode::Root, false).unwrap(),
             r#"sh -c 'systemctl restart -- '"'"'nginx.service'"'"' 2>&1'"#
         );
         assert!(
-            action_line(&a, SudoMode::Password)
+            action_line(&a, SudoMode::Password, false)
                 .unwrap()
                 .starts_with(r#"sudo -S -p "" -- sh -c "#)
         );
         assert!(
-            action_line(&a, SudoMode::NoPasswd)
+            action_line(&a, SudoMode::NoPasswd, false)
                 .unwrap()
                 .starts_with("sudo -n -- sh -c ")
         );
-        assert!(action_line(&a, SudoMode::None).is_err());
+        assert!(action_line(&a, SudoMode::None, false).is_err());
         // Read-only actions still run, unprivileged.
         assert!(
-            action_line(&Action::WhoOnPort(22), SudoMode::None)
+            action_line(&Action::WhoOnPort(22), SudoMode::None, false)
                 .unwrap()
                 .starts_with("sh -c ")
         );
     }
+}
+
+// ─────────────────────── Windows hosts (protocol §18) ───────────────────────
+
+/// Windows: PowerShell scripts streamed on stdin of [`win::bootstrap`], like the bash ones.
+pub mod win {
+    /// Ends a script on stdin: every line after it is input for the script.
+    pub const END: &str = "#SW-END";
+    pub const PROBE: &str = include_str!("../../../collector/windows/probe.ps1");
+    pub const COLLECTOR: &str = include_str!("../../../collector/windows/collector.ps1");
+    pub const LOGS: &str = include_str!("../../../collector/windows/logs.ps1");
+    pub const LIST: &str = include_str!("../../../collector/windows/list.ps1");
+    pub const LS: &str = include_str!("../../../collector/windows/ls.ps1");
+
+    /// The exec command for every Windows channel. Windows sshd runs it through cmd.exe
+    /// (or PowerShell when that is its default shell), whose line limit (8191) no script fits:
+    /// this small reader is passed base64-encoded (no quoting through either shell); it
+    /// reads the script from stdin up to [`END`], then runs it with the same stdin reader and
+    /// `args` (PowerShell literals, already quoted). Nothing is written to disk.
+    pub fn bootstrap(args: &str) -> String {
+        let boot = format!(
+            "$ProgressPreference='SilentlyContinue';\
+             $r=New-Object IO.StreamReader([Console]::OpenStandardInput(),(New-Object Text.UTF8Encoding $false));\
+             $b=New-Object Text.StringBuilder;\
+             while($true){{$l=$r.ReadLine();if($null -eq $l -or $l -eq '{END}'){{break}};[void]$b.AppendLine($l)}};\
+             & ([scriptblock]::Create($b.ToString())) $r {args}"
+        );
+        let utf16: Vec<u8> = boot.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        format!(
+            "powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
+            base64(&utf16)
+        )
+    }
+
+    /// `script` + the end marker, ready for stdin.
+    pub fn stdin(script: &str) -> String {
+        format!("{}\n{END}\n", script.trim_end())
+    }
+
+    pub fn launch_collector((fast, medium, slow): (u64, u64, u64), admin: bool) -> String {
+        bootstrap(&format!(
+            "{fast} {medium} {slow} {}",
+            if admin { "'root'" } else { "'none'" }
+        ))
+    }
+
+    fn base64(b: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
+        for c in b.chunks(3) {
+            let n = (u32::from(c[0]) << 16)
+                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*c.get(2).unwrap_or(&0));
+            for i in 0..4 {
+                if i <= c.len() {
+                    s.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+
+    #[cfg(test)]
+    mod tests;
 }

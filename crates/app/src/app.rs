@@ -398,6 +398,8 @@ impl SecureWireApp {
 
     fn drain(&mut self) {
         let mut gone = Vec::new();
+        // Saved hosts whose platform was learned (or changed) this frame.
+        let mut learned = Vec::new();
         for ev in self.events.try_iter() {
             let Some(h) = self.hosts.iter_mut().find(|h| h.handle.id == ev.host) else {
                 continue;
@@ -506,6 +508,15 @@ impl SecureWireApp {
                     }
                 }
                 kind => {
+                    if let EventKind::Probe(p) = &kind
+                        && let Some(c) = &mut h.config
+                    {
+                        let platform = if p.windows { "windows" } else { "linux" };
+                        if c.platform != platform {
+                            c.platform = platform.to_owned();
+                            learned.push(c.clone());
+                        }
+                    }
                     if matches!(kind, EventKind::State(ConnState::Connected)) {
                         h.last_error = None;
                     }
@@ -523,6 +534,14 @@ impl SecureWireApp {
                     let logs_visible = self.layout.bottom && h.ui.dock_tab == DockTab::Logs;
                     h.view.apply(kind, logs_visible);
                 }
+            }
+        }
+        if !learned.is_empty() {
+            for c in learned {
+                self.saved.upsert(c);
+            }
+            if let Err(e) = self.store.save_hosts(&self.saved) {
+                self.toast(format!("Could not save hosts.toml: {e}"));
             }
         }
         // Lost and not coming back (3 failed reconnects): close the host; the next one
@@ -758,7 +777,7 @@ impl SecureWireApp {
                 sources,
                 backlog,
                 cap,
-            } = h.log_dialog.show(ctx, &cands, &name)
+            } = h.log_dialog.show(ctx, &cands, &name, h.view.is_windows())
             {
                 let idx = self.active;
                 self.update_logs(idx, sources, backlog, cap);
@@ -903,7 +922,7 @@ impl SecureWireApp {
         match r {
             Request::Run(a) => {
                 let sudo = h.view.info.as_ref().map_or(SudoMode::Unknown, |i| i.sudo);
-                match sw_ssh::collector::action_line(&a, sudo) {
+                match sw_ssh::collector::action_line(&a, sudo, h.view.is_windows()) {
                     Err(e) => msg = Some(e),
                     Ok(line) if a.destructive() => {
                         let as_root =
@@ -913,7 +932,7 @@ impl SecureWireApp {
                             _ => (None, None),
                         };
                         h.confirm = Some(
-                            ConfirmAction::new(a, &h.view.name, line, as_root)
+                            ConfirmAction::new(a, &h.view.name, line, as_root, h.view.is_windows())
                                 .with_notes(warning, note),
                         );
                     }
@@ -922,7 +941,7 @@ impl SecureWireApp {
             }
             Request::RunShown(a) => {
                 let sudo = h.view.info.as_ref().map_or(SudoMode::Unknown, |i| i.sudo);
-                match sw_ssh::collector::action_line(&a, sudo) {
+                match sw_ssh::collector::action_line(&a, sudo, h.view.is_windows()) {
                     Err(e) => msg = Some(e),
                     Ok(_) => self.send_action(idx, a),
                 }
@@ -1154,14 +1173,15 @@ impl SecureWireApp {
             ui.add_space(16.0);
             let mut pick = None;
             for h in &self.saved.hosts {
+                // The platform is known after the first session; until then a plain drive.
+                let (icon, tip) = match h.platform.as_str() {
+                    "windows" => (ph::WINDOWS_LOGO, "Windows"),
+                    "linux" => (ph::LINUX_LOGO, "Linux"),
+                    _ => (ph::HARD_DRIVES, "Platform not known yet (connect once)"),
+                };
                 if ui
-                    .button(format!(
-                        "{}  {}  ·  {}@{}",
-                        ph::HARD_DRIVES,
-                        h.name,
-                        h.user,
-                        h.address
-                    ))
+                    .button(format!("{icon}  {}  ·  {}@{}", h.name, h.user, h.address))
+                    .on_hover_text(tip)
                     .clicked()
                 {
                     pick = Some(h.clone());
@@ -1297,6 +1317,9 @@ impl eframe::App for SecureWireApp {
                 .size_range(220.0..=520.0)
                 .frame(bar(BG1))
                 .show(ui, |ui| {
+                    // Remote text (Windows task paths, rule programs) can be long: labels wrap
+                    // (or truncate, where asked) instead of widening the panel off the screen.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     if h.demo || h.view.probe.is_some() {
                         let (mode, poll) = (h.ui.service_mode, h.ui.poll_secs);
                         watch_action = watch::show(ui, &h.view, &mut h.ui, mode, poll);

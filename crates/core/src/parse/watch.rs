@@ -103,6 +103,10 @@ fn columns(line: &str) -> Vec<String> {
 /// `@@added` + `ufw show added`. An inactive ufw adds the same block after a `@@ufw` line
 /// to the nftables / iptables output (protocol §16).
 pub fn parse_firewall(payload: &str) -> Firewall {
+    if let Some(rest) = payload.strip_prefix("backend windows\n") {
+        // Windows Firewall (protocol §18): its own rows, editable through the same ufw model.
+        return crate::windows::parse_firewall(&rest.lines().collect::<Vec<_>>());
+    }
     let mut lines = payload.lines();
     let backend = lines
         .next()

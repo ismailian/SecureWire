@@ -562,7 +562,7 @@ fn cron_and_startup_commands_run_under_bash() {
         return;
     };
     let run = |a: Action| {
-        let line = sw_ssh::collector::action_line(&a, sw_ssh::api::SudoMode::None).unwrap();
+        let line = sw_ssh::collector::action_line(&a, sw_ssh::api::SudoMode::None, false).unwrap();
         Command::new(host.bash())
             .args(["-c", &line])
             .envs(host.env())

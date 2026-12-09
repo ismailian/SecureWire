@@ -24,6 +24,12 @@ pub struct Probe {
     pub ssh_port: Option<u16>,
     /// The probe ran to the end (`probe=done`).
     pub complete: bool,
+    /// A Windows host (`collector/windows/probe.ps1`, protocol §18): PowerShell collector,
+    /// elevation instead of sudo. Only that probe prints `os_family=windows`.
+    pub windows: bool,
+    /// probe.sh ran in a POSIX shell on Windows (`uname -s` MINGW*/MSYS*/CYGWIN*): not a
+    /// Linux host, whatever else it printed.
+    pub posix_on_windows: bool,
 }
 
 impl Probe {
@@ -72,6 +78,10 @@ pub fn parse_probe(out: &str) -> Probe {
                 }
             }
             "probe" => p.complete = v == "done",
+            "os_family" => p.windows = v == "windows",
+            "uname" => {
+                p.posix_on_windows = ["MINGW", "MSYS", "CYGWIN"].iter().any(|w| v.starts_with(w));
+            }
             "ufw" | "nft" | "iptables" | "fail2ban-client" | "ss" | "docker" => {
                 p.tools.insert(k.to_owned(), flag);
             }

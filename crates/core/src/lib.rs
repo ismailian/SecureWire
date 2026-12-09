@@ -19,5 +19,6 @@ pub mod metrics;
 pub mod model;
 pub mod parse;
 pub mod shell;
+pub mod windows;
 
 pub use frame::{Frame, FrameDecoder, Section};

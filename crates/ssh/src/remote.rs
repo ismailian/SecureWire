@@ -25,8 +25,34 @@ const COALESCE: Duration = Duration::from_millis(30);
 
 pub(crate) type Writer = russh::ChannelWriteHalf<client::Msg>;
 
-/// Run `probe.sh` and parse its `key=value` output.
+/// Run `probe.sh` and parse its `key=value` output. When it doesn't run to the end (no POSIX
+/// shell: cmd.exe or PowerShell answered) or ran in a POSIX shell on Windows, ask the Windows
+/// probe (protocol §18); only its own `os_family=windows` makes the host a Windows host.
 pub(crate) async fn run_probe<H: client::Handler>(h: &Handle<H>) -> Result<Probe, String> {
+    let posix = run_posix_probe(h).await;
+    if posix
+        .as_ref()
+        .is_ok_and(|p| p.complete && !p.posix_on_windows)
+    {
+        return posix;
+    }
+    let win = run_exec(
+        h,
+        &collector::win::bootstrap(""),
+        Some(&collector::win::stdin(collector::win::PROBE)),
+        None,
+        PROBE_TIMEOUT,
+        PROBE_MAX,
+    )
+    .await
+    .map(|(out, _)| parse_probe(&out));
+    match win {
+        Ok(w) if w.windows && w.complete => Ok(w),
+        _ => posix,
+    }
+}
+
+async fn run_posix_probe<H: client::Handler>(h: &Handle<H>) -> Result<Probe, String> {
     let fut = async {
         let mut ch = h.channel_open_session().await.map_err(|e| e.to_string())?;
         ch.exec(false, collector::PROBE_COMMAND)
@@ -120,6 +146,8 @@ pub(crate) struct Launch {
     pub generation: u64,
     /// Shared clock for PING/PONG round-trip times.
     pub clock: Instant,
+    /// Windows host: the PowerShell collector (protocol §18).
+    pub windows: bool,
 }
 
 pub(crate) async fn start_collector<H: client::Handler>(
@@ -134,19 +162,24 @@ pub(crate) async fn start_collector<H: client::Handler>(
         password,
         generation,
         clock,
+        windows,
     } = launch;
     let ch = h.channel_open_session().await.map_err(|e| e.to_string())?;
-    ch.exec(false, collector::launch_command(throttle, privilege))
+    if windows {
+        // Elevated administrator = "root"; there is no password to pass on Windows.
+        let admin = privilege == collector::Priv::Root;
+        ch.exec(
+            false,
+            collector::win::launch_collector(throttle.tiers(), admin),
+        )
         .await
         .map_err(|e| e.to_string())?;
-    // sudo -S reads the password line first; bash then reads the script (D-029).
-    if privilege == collector::Priv::Password {
-        let pw = password.ok_or("no sudo password held")?;
-        send_secret_line(&ch, &pw).await?;
+        ch.data(collector::win::stdin(collector::win::COLLECTOR).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        start_posix_collector(&ch, throttle, privilege, password).await?;
     }
-    ch.data(collector::SCRIPT.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
     let (mut read, write) = ch.split();
     tokio::spawn(async move {
         let mut dec = FrameDecoder::new();
@@ -209,6 +242,30 @@ pub(crate) async fn start_collector<H: client::Handler>(
         let _ = msgs.send(CollectorMsg::Ended { generation });
     });
     Ok(write)
+}
+
+/// bash collector: exec, the sudo password line when needed, then the script.
+async fn start_posix_collector<S>(
+    ch: &russh::Channel<S>,
+    throttle: Throttle,
+    privilege: collector::Priv,
+    password: Option<SecretString>,
+) -> Result<(), String>
+where
+    S: From<(russh::ChannelId, ChannelMsg)> + Send + Sync + 'static,
+{
+    ch.exec(false, collector::launch_command(throttle, privilege))
+        .await
+        .map_err(|e| e.to_string())?;
+    // sudo -S reads the password line first; bash then reads the script (D-029).
+    if privilege == collector::Priv::Password {
+        let pw = password.ok_or("no sudo password held")?;
+        send_secret_line(ch, &pw).await?;
+    }
+    ch.data(collector::SCRIPT.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Write one control line; errors mean the channel is gone (the reader reports it).
@@ -309,10 +366,12 @@ pub(crate) enum LogBackend {
 
 /// Start one log channel (journal, files, or sudo files). Lines are parsed on
 /// this thread and reach the UI in coalesced batches.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_log_channel<H: client::Handler>(
     h: &Handle<H>,
     command: String,
     secret: Option<SecretString>,
+    input: Option<String>,
     backend: LogBackend,
     generation: u64,
     emit: impl Fn(Vec<EventKind>) + Send + 'static,
@@ -323,6 +382,10 @@ pub(crate) async fn start_log_channel<H: client::Handler>(
     ch.exec(false, command).await.map_err(|e| e.to_string())?;
     if let Some(s) = &secret {
         send_secret_line(&ch, s).await?;
+    }
+    // Windows log reader: the script, then its source list (protocol §18).
+    if let Some(i) = &input {
+        ch.data(i.as_bytes()).await.map_err(|e| e.to_string())?;
     }
     let (mut read, write) = ch.split();
     tokio::spawn(async move {

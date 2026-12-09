@@ -339,9 +339,15 @@ impl server::Handler for Shell {
         };
         let cmd = String::from_utf8_lossy(data).into_owned();
         let mut command = tokio::process::Command::new(&exec.bash);
+        command.arg("-c").arg(&cmd);
+        // SW_DEV_WINDOWS=1 (manual GUI checks on a Windows dev machine): run commands like
+        // Windows OpenSSH does — through cmd.exe on this machine, which becomes a Windows host.
+        #[cfg(windows)]
+        if std::env::var_os("SW_DEV_WINDOWS").is_some() {
+            command = tokio::process::Command::new("cmd.exe");
+            command.raw_arg("/C").raw_arg(&cmd);
+        }
         command
-            .arg("-c")
-            .arg(&cmd)
             .envs(exec.env.iter().cloned())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

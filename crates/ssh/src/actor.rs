@@ -910,9 +910,22 @@ impl Actor {
                 output,
             });
         };
-        let full = match collector::action_line(&action, self.sudo_mode) {
+        let windows = self.windows();
+        let full = match collector::action_line(&action, self.sudo_mode, windows) {
             Ok(c) => c,
             Err(e) => return reply(false, None, e),
+        };
+        // Windows: the PowerShell runs through the stdin bootstrap (protocol §18).
+        let (full, script) = if windows {
+            match sw_core::windows::action_script(&action) {
+                Ok(sc) => (
+                    collector::win::bootstrap(""),
+                    Some(collector::win::stdin(&sc)),
+                ),
+                Err(e) => return reply(false, None, e),
+            }
+        } else {
+            (full, None)
         };
         let Some(h) = self.handle.clone() else {
             return reply(false, None, "Not connected".into());
@@ -930,7 +943,7 @@ impl Actor {
             let r = remote::run_exec(
                 &h,
                 &full,
-                None,
+                script.as_deref(),
                 secret.as_ref(),
                 Duration::from_secs(120),
                 256 * 1024,
@@ -956,8 +969,9 @@ impl Actor {
         let shared = self.shared.clone();
         let rep = crate::files::Reporter::new(id, Box::new(move |k| shared.emit(k)));
         let (h, internal) = (handle.clone(), self.internal_tx.clone());
+        let windows = self.windows();
         tokio::spawn(async move {
-            crate::files::run(h, spec, cancel, rep).await;
+            crate::files::run(h, spec, cancel, rep, windows).await;
             let _ = internal.send(Internal::TransferEnded(id));
         });
     }
@@ -1037,19 +1051,6 @@ impl Actor {
         }
         self.emit_link();
 
-        // Public IP as the server sees it; one exec per connection, silently skipped
-        // when the server has neither curl nor wget or no internet.
-        {
-            let (h, shared) = (handle.clone(), self.shared.clone());
-            tokio::spawn(async move {
-                const CMD: &str = "curl -fsS --max-time 5 https://checkip.amazonaws.com 2>/dev/null                     || wget -qO- -T 5 https://checkip.amazonaws.com 2>/dev/null";
-                let out = remote::run_exec(&h, CMD, None, None, Duration::from_secs(8), 64).await;
-                if let Some(ip) = out.ok().and_then(|(o, _)| o.trim().parse().ok()) {
-                    shared.emit(EventKind::PublicIp(ip));
-                }
-            });
-        }
-
         // Probe → sudo → collector run off this loop so the terminal stays responsive.
         self.collector_gen += 1;
         {
@@ -1102,7 +1103,7 @@ impl Actor {
                         }
                         Command::SetServices(u) => {
                             self.services = u;
-                            let l = collector::svc(&self.services);
+                            let l = collector::svc(&self.services, self.windows());
                             self.coll_line(&l).await;
                             self.apply_service_mode().await;
                         }
@@ -1121,9 +1122,9 @@ impl Actor {
                         Command::DiscoverLogs => self.discover_logs(),
                         Command::RunAction { id, action } => self.run_action(id, action),
                         Command::FsList { id, path } => {
-                            let (h, shared) = (handle.clone(), self.shared.clone());
+                            let (h, shared, windows) = (handle.clone(), self.shared.clone(), self.windows());
                             tokio::spawn(async move {
-                                let result = crate::files::list(&h, &path).await;
+                                let result = crate::files::list(&h, &path, windows).await;
                                 shared.emit(EventKind::FsListing { id, result });
                             });
                         }
@@ -1226,7 +1227,7 @@ impl Actor {
                                         self.sections.iter().map(|(&s, &on)| (s, on)).collect();
                                     let lines = collector::tiers(self.throttle)
                                         .into_iter()
-                                        .chain(collector::replay(&sections, &self.services));
+                                        .chain(collector::replay(&sections, &self.services, self.windows()));
                                     for l in lines {
                                         remote::send_line(&w, &l).await;
                                     }
@@ -1308,8 +1309,46 @@ impl Actor {
         }
     }
 
+    /// A Windows host (protocol §18), known once the probe ran.
+    fn windows(&self) -> bool {
+        self.probe.as_ref().is_some_and(|p| p.windows)
+    }
+
+    /// Public IP as the server sees it; one exec per connection, silently skipped when the
+    /// server has no curl/wget or no internet. Windows 10+ ships curl.exe.
+    fn fetch_public_ip(&self, windows: bool) {
+        let Some(h) = self.handle.clone() else { return };
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            const CMD: &str = "curl -fsS --max-time 5 https://checkip.amazonaws.com 2>/dev/null || wget -qO- -T 5 https://checkip.amazonaws.com 2>/dev/null";
+            const WIN: &str = "curl.exe -fsS --max-time 5 https://checkip.amazonaws.com";
+            let cmd = if windows { WIN } else { CMD };
+            let out = remote::run_exec(&h, cmd, None, None, Duration::from_secs(8), 64).await;
+            if let Some(ip) = out.ok().and_then(|(o, _)| o.trim().parse().ok()) {
+                shared.emit(EventKind::PublicIp(ip));
+            }
+        });
+    }
+
     async fn on_probe(&mut self, p: Probe) {
         self.emit(EventKind::Probe(p.clone()));
+        self.fetch_public_ip(p.windows);
+        if p.windows {
+            // No sudo on Windows: an elevated administrator is "root", anyone else has none.
+            let mode = if p.is_root() {
+                SudoMode::Root
+            } else {
+                SudoMode::None
+            };
+            self.probe = Some(p);
+            self.sudo_mode = mode;
+            self.emit(EventKind::Sudo(mode));
+            self.spawn_collector().await;
+            // Saved sources arrived before the probe (start_logs waited for it); no sudo step
+            // follows on Windows, so start them here — also after a reconnect.
+            self.start_logs(self.logs_ran).await;
+            return;
+        }
         let mode = if p.is_root() {
             SudoMode::Root
         } else if p.sudo_n {
@@ -1336,9 +1375,14 @@ impl Actor {
     /// (Re)start the collector with the current privilege. An older collector is told to quit.
     async fn spawn_collector(&mut self) {
         let Some(h) = self.handle.clone() else { return };
-        if !self.probe.as_ref().is_some_and(|p| p.bash.is_some()) {
+        if !self
+            .probe
+            .as_ref()
+            .is_some_and(|p| p.bash.is_some() || p.windows)
+        {
             return;
         }
+        let windows = self.windows();
         if let Some(old) = self.collector.take() {
             remote::send_line(&old, "QUIT").await;
             let _ = old.close().await;
@@ -1362,6 +1406,7 @@ impl Actor {
                 password,
                 generation,
                 clock,
+                windows,
             };
             let result = remote::start_collector(&h, launch, emit, msgs).await;
             let _ = tx.send(Internal::CollectorStarted { generation, result });
@@ -1385,6 +1430,13 @@ impl Actor {
             }
             ServiceMode::Manual => {
                 self.coll_line(&collector::every(Section::Svc, 0)).await;
+                self.emit(EventKind::ServiceMode {
+                    live_watching: false,
+                });
+            }
+            // Windows has no journal to watch: poll (one WMI query, ~50 ms) every 10 s.
+            ServiceMode::Live if self.windows() => {
+                self.coll_line(&collector::every(Section::Svc, 10)).await;
                 self.emit(EventKind::ServiceMode {
                     live_watching: false,
                 });
@@ -1429,17 +1481,31 @@ impl Actor {
     fn list_units(&self) {
         let Some(h) = self.handle.clone() else { return };
         let tx = self.internal_tx.clone();
+        let windows = self.windows();
         tokio::spawn(async move {
-            let r = remote::run_exec(
-                &h,
-                collector::LIST_UNITS_COMMAND,
-                None,
-                None,
-                Duration::from_secs(20),
-                1 << 20,
-            )
-            .await
-            .map(|(out, _)| sw_core::parse::parse_units(&out));
+            let r = if windows {
+                remote::run_exec(
+                    &h,
+                    &collector::win::bootstrap("'units'"),
+                    Some(&collector::win::stdin(collector::win::LIST)),
+                    None,
+                    Duration::from_secs(30),
+                    1 << 20,
+                )
+                .await
+                .map(|(out, _)| sw_core::windows::parse_units(&out))
+            } else {
+                remote::run_exec(
+                    &h,
+                    collector::LIST_UNITS_COMMAND,
+                    None,
+                    None,
+                    Duration::from_secs(20),
+                    1 << 20,
+                )
+                .await
+                .map(|(out, _)| sw_core::parse::parse_units(&out))
+            };
             let _ = tx.send(Internal::Units(r));
         });
     }
@@ -1461,6 +1527,9 @@ impl Actor {
         }
         self.logs_ran = true;
         let generation = self.log_gen;
+        if probe.windows {
+            return self.start_win_logs(h, generation, resume);
+        }
         let privilege = Priv::from_sudo(self.sudo_mode);
         let secret = |p: Priv| {
             if p == Priv::Password {
@@ -1548,9 +1617,82 @@ impl Actor {
             );
             tokio::spawn(async move {
                 let emit = move |evs: Vec<EventKind>| shared.emit_batch(evs);
-                let result =
-                    remote::start_log_channel(&h, cmd, secret, backend, generation, emit, msgs)
-                        .await;
+                let result = remote::start_log_channel(
+                    &h, cmd, secret, None, backend, generation, emit, msgs,
+                )
+                .await;
+                let _ = tx.send(Internal::LogStarted { generation, result });
+            });
+        }
+    }
+
+    /// Windows log channels (protocol §18): `logs.ps1` once for event logs (journal-JSON lines)
+    /// and once for files (tail-style). After a reconnect both start without backlog.
+    // shortcut: no cursor resume on Windows — records written while offline are skipped; keep the last RecordId per log if that matters.
+    fn start_win_logs(&mut self, h: Arc<Handle<Client>>, generation: u64, resume: bool) {
+        let admin = self.sudo_mode == SudoMode::Root;
+        let backlog = if resume { 0 } else { self.log_backlog };
+        let pick = |kinds: &[&str]| -> Vec<(String, u16)> {
+            self.log_sources
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| kinds.contains(&s.kind.as_str()))
+                .map(|(i, s)| (s.target.clone(), i as u16))
+                .collect()
+        };
+        let events = pick(&["eventlog"]);
+        let mut files = pick(&["file"]);
+        let privileged = pick(&["sudo-file"]);
+        if admin {
+            files.extend(privileged);
+        } else if !privileged.is_empty() {
+            self.emit(EventKind::Error(format!(
+                "{} log file(s) need an administrator connection",
+                privileged.len()
+            )));
+        }
+        let mut channels = Vec::new();
+        if !events.is_empty() {
+            let names: Vec<String> = events.iter().map(|e| e.0.clone()).collect();
+            channels.push((
+                sw_core::windows::log_sources_input(&names, &[]),
+                remote::LogBackend::Journal(events.into_iter().collect()),
+            ));
+        }
+        if !files.is_empty() {
+            // logs.ps1 prints each path as C:/…, exactly as sent: the headers match.
+            let files: Vec<(String, u16, Preset)> = files
+                .into_iter()
+                .filter_map(|(p, i)| Some((sw_core::windows::win_path(&p)?, i, Preset::Generic)))
+                .collect();
+            let paths: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
+            channels.push((
+                sw_core::windows::log_sources_input(&[], &paths),
+                remote::LogBackend::Files(files),
+            ));
+        }
+        for (sources, backend) in channels {
+            let input = format!("{}{sources}", collector::win::stdin(collector::win::LOGS));
+            let cmd = collector::win::bootstrap(&backlog.to_string());
+            let (h, tx, msgs, shared) = (
+                h.clone(),
+                self.internal_tx.clone(),
+                self.coll_tx.clone(),
+                self.shared.clone(),
+            );
+            tokio::spawn(async move {
+                let emit = move |evs: Vec<EventKind>| shared.emit_batch(evs);
+                let result = remote::start_log_channel(
+                    &h,
+                    cmd,
+                    None,
+                    Some(input),
+                    backend,
+                    generation,
+                    emit,
+                    msgs,
+                )
+                .await;
                 let _ = tx.send(Internal::LogStarted { generation, result });
             });
         }
@@ -1563,7 +1705,7 @@ impl Actor {
             .map(|s| LogSourceInfo {
                 name: s.id.clone(),
                 kind: match s.kind.as_str() {
-                    "journal" => LogKind::Journal,
+                    "journal" | "eventlog" => LogKind::Journal,
                     "sudo-file" => LogKind::SudoFile,
                     _ => LogKind::File,
                 },
@@ -1582,6 +1724,22 @@ impl Actor {
             None
         };
         let tx = self.internal_tx.clone();
+        if self.windows() {
+            tokio::spawn(async move {
+                let r = remote::run_exec(
+                    &h,
+                    &collector::win::bootstrap("'logs'"),
+                    Some(&collector::win::stdin(collector::win::LIST)),
+                    None,
+                    Duration::from_secs(60),
+                    1 << 20,
+                )
+                .await
+                .map(|(out, _)| sw_core::windows::parse_discovery(&out));
+                let _ = tx.send(Internal::Discovered(r));
+            });
+            return;
+        }
         tokio::spawn(async move {
             let r = remote::run_exec(
                 &h,
@@ -1600,6 +1758,15 @@ impl Actor {
     /// Prompt for the sudo password when privileged access needs one (protocol §9).
     fn ask_sudo(&self, explicit: bool) {
         let Some(p) = &self.probe else { return };
+        if p.windows {
+            if explicit && !p.is_root() {
+                self.emit(EventKind::Error(
+                    "Windows has no sudo: connect as an administrator for the privileged panels"
+                        .into(),
+                ));
+            }
+            return;
+        }
         if p.is_root() || p.sudo_n || self.sudo_password.is_some() || self.sudo_checking {
             return;
         }

@@ -400,3 +400,15 @@ Under sudo the collector runs as root, so the login user is `SUDO_USER` (home fr
 
 The whole crontab is written back, never patched by line number, and only if it still reads exactly as the client last saw it, so a change made meanwhile (another admin, `crontab -e`) is refused instead of lost. After every change the actor sends `NOW cron`.
 
+
+## 18. Windows hosts (v1.4)
+
+Windows OpenSSH servers run scripts in Windows PowerShell 5.1 (D-041). Scripts live in `collector/windows/` and are embedded like the Linux ones.
+
+- **Launch:** `powershell -NoProfile -NonInteractive -EncodedCommand <base64 UTF-16LE>`. The bootstrap silences progress output, reads stdin up to a line `#SW-END`, and runs that text as a script block with the same stdin reader (`$In`) plus its arguments. The command is the same under cmd.exe, PowerShell or a POSIX shell as the server's default shell, and stays far below cmd.exe's 8191-character limit.
+- **Probe:** the POSIX `probe.sh` runs first. Only if it fails, or prints `uname=MINGW*|MSYS*|CYGWIN*`, does `probe.ps1` run; it prints nothing unless the platform is `Win32NT`, then `os_family=windows`, `uid=0` for an elevated administrator (else 1000), `sudo=0`, `systemd=0`.
+- **Collector (`collector.ps1`):** same frames, sections, tiers and control lines as §2–§5 (`TIER/ON/OFF/NOW/EVERY/SVC/PING/QUIT`; EOF ends it). Payloads use the Linux formats so the same parsers read them. `fw` (administrator) is `backend windows`, `Status:`, `Default:` and one tab-separated row per enabled rule: `rule, group, allow|block, protocol, ports, addresses, program, display name`. `auth` reads event 4625 (administrator). `f2b` and `cron` answer `ERR missing`.
+- **Lists:** `list.ps1 units` (services: name, state, start mode, display name); `list.ps1 logs` (event logs with records, and `*.log` under OpenSSH, IIS and firewall log folders).
+- **Logs (`logs.ps1 <backlog>`):** stdin lines `E <event log>` / `F <C:/path>` then `GO`; event records come out as journal JSON (`_SYSTEMD_UNIT` = log name), files tail-style with `==> path <==` headers. Polls every 2 s.
+- **Files:** paths are `/C:/dir` on the client, `/` lists the drives; `ls.ps1` prints the `ls.sh` format. SCP paths are double-quoted; `% $ \` " ^ !` are refused.
+- **Actions:** PowerShell from `core::windows::action_script`, sent on stdin through the bootstrap; exit 1 with the exception message on failure.

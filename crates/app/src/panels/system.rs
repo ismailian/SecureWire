@@ -77,6 +77,12 @@ fn host(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
                 ui.horizontal(|ui| {
                     ui.label(w::dim("Privileges"));
                     right(ui, |ui| match i.sudo {
+                        SudoMode::Root if v.is_windows() => {
+                            w::badge(ui, "administrator", OK, OK_DIM)
+                        }
+                        SudoMode::None if v.is_windows() => {
+                            w::badge(ui, "not admin", WARN, WARN_DIM)
+                        }
                         SudoMode::Root => w::badge(ui, "root", OK, OK_DIM),
                         SudoMode::NoPasswd => w::badge(ui, "sudo nopasswd", OK, OK_DIM),
                         SudoMode::Password => w::badge(ui, "sudo ok", OK, OK_DIM),

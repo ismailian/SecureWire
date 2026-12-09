@@ -74,6 +74,7 @@ crates/
     src/actions.rs         # server actions (protocol §7): fixed templates + validated args → exact command
     src/files.rs           # file browser (protocol §15): ls.sh listing parser, FsOp templates (cp/mv/mkdir/rm), path rules, SCP records
     src/firewall.rs        # ufw management (protocol §16): `ufw show added` → UfwRule (validated parts), FwOp commands (add/prepend/delete/enable/disable/default), SSH lockout check
+    src/windows.rs         # Windows hosts (protocol §18): PowerShell quoting, service/event-log names, C:/ paths, firewall rows + New-NetFirewallRule commands, file ops, actions
     src/fuzzy.rs           # palette fuzzy match
     src/format.rs          # bytes / rate / duration formatting rules
     src/parse/probe.rs     # probe.sh key=value output → Probe
@@ -90,6 +91,7 @@ crates/
     src/handle.rs          # HostHandle / CmdTx (same handle for demo and real hosts)
     src/lib.rs             # Net: the net thread + Net::connect()
     tests/connect.rs       # end-to-end tests of the real actor against tests/support (in-process russh server)
+    tests/windows.rs       # cfg(windows): the real .ps1 scripts under local PowerShell, through the bootstrap, decoder and pipeline
     tests/collector.rs     # the real collector.sh under local bash vs a fake host (fake /proc + stub commands)
     tests/support/fakehost.rs  # that fake host (stateful ufw stub under SW_ETC); the test SSH server runs exec requests inside it
                            # test keys are generated per run (temp dir); no private keys in the repo
@@ -108,6 +110,7 @@ crates/
   term/  securewire-term (lib sw_term) — Terminal (alacritty_terminal + VT parser behind a FairMutex),
                            # TerminalView egui widget (renderer, keys, mouse, selection, clipboard), input.rs (xterm key encoding)
 collector/             # collector.sh (bash), probe.sh + ls.sh (POSIX sh) — embedded with include_str!; collector ends with `main "$@"`
+  windows/             # Windows hosts (protocol §18, D-041): collector/probe/list/logs/ls .ps1, streamed after a -EncodedCommand bootstrap
 packaging/                 # latest-json.py (update feed from dist/ + CHANGELOG.md), icons/ (securewire.svg + small variant → PNGs + .ico, committed), securewire.desktop, windows/ (Inno Setup .iss + build-installer.ps1), macos/Info.plist
 LICENSE-MIT, LICENSE-APACHE
 site/                      # website (static HTML/CSS, Cloudflare Pages, output dir `site`): index, docs, 404, _headers, releases/latest.json (update feed); screenshots from `--demo` (site/README.md)
@@ -297,7 +300,7 @@ SW_UPDATE_URL=file:feed.json cargo run -p securewire   # update dialog from a lo
 | **M8** ✅ | Firewall management through ufw (requested), v1.2.0 | Done 2026-11-28: every generated command run through real ufw 0.36.2 (20 rule shapes added and deleted exactly); collector against real ufw active (in a network namespace) and inactive, re-read gate verified; collector tests (gate, inactive ufw next to iptables) + SSH e2e (rule added as root via the held sudo password, list refreshed); GUI check in `--demo` (add, delete, disable, enable with SSH allowed first, block/unblock from the Connections menu, sockets Allow, policy menu, lockout warnings). **Open:** firewalld and raw nftables/iptables hosts stay read-only; not tried against a real VPS through the app |
 | **M7** ✅ | Files tab (requested), update checker (requested), v1.1.0 | Done 2026-11-24: SCP e2e test vs the in-process server + `examples/files_real.rs` on a real VM (32 MiB up 33 MB/s, down 60 MB/s, byte-identical; cancel removes the partial file); update dialog checked with a local feed. **Open:** installer round trip (silent install + relaunch + cleanup) not run on this machine; SFTP-only servers unsupported; drag out of the app unsupported |
 
-Out of scope for v1: editing firewall rules other than ufw's (nftables, iptables, firewalld — D-038), SFTP (the Files tab uses SCP), port forwarding UI, Windows/BSD servers, light theme, user-arranged docking.
+Out of scope for v1: editing firewall rules other than ufw's (nftables, iptables, firewalld — D-038), SFTP (the Files tab uses SCP), port forwarding UI, BSD servers, light theme, user-arranged docking.
 
 ## Rust standards
 Cached from the `rust-project-standards` skill. Follow these; don't reload the skill except where marked (full skill).

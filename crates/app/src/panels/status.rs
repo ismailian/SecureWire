@@ -65,6 +65,9 @@ pub fn show(ui: &mut Ui, v: &HostView, throttle: Throttle) -> bool {
             };
             item(ui, small(t, c));
             let (t, c) = match i.sudo {
+                // Windows has no sudo: an elevated administrator, or not.
+                SudoMode::Root if v.is_windows() => ("administrator", TX2),
+                SudoMode::None if v.is_windows() => ("not admin", WARN),
                 SudoMode::Root => ("root", TX2),
                 SudoMode::NoPasswd => ("sudo (nopasswd)", TX2),
                 SudoMode::Password => ("sudo ok", TX2),

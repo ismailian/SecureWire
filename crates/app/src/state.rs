@@ -157,6 +157,11 @@ impl TunnelView {
 
 impl HostView {
     /// ufw on this host, when its rules can be edited from the app.
+    /// A Windows host (known once the probe ran): PowerShell commands, no sudo.
+    pub fn is_windows(&self) -> bool {
+        self.probe.as_ref().is_some_and(|p| p.windows)
+    }
+
     pub fn ufw(&self) -> Option<&sw_core::firewall::Ufw> {
         self.firewall.as_ref().and_then(|f| f.manageable())
     }

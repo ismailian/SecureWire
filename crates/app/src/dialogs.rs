@@ -881,7 +881,7 @@ impl LogSourcesDialog {
                 id: id.to_owned(),
                 kind: kind.to_owned(),
                 target: target.to_owned(),
-                preset: (kind != "journal").then(|| preset.name().to_owned()),
+                preset: (kind != "journal" && kind != "eventlog").then(|| preset.name().to_owned()),
                 color,
             });
         }
@@ -892,6 +892,7 @@ impl LogSourcesDialog {
         ctx: &egui::Context,
         candidates: &[sw_core::logs::LogCandidate],
         host: &str,
+        windows: bool,
     ) -> LogsOutcome {
         if !self.open {
             return LogsOutcome::None;
@@ -905,10 +906,13 @@ impl LogSourcesDialog {
             ph::SCROLL,
             620.0,
             |ui| {
-                ui.label(w::faint(
-                "Discovered on the host: running services (journal) and log files under /var/log. \
-                 All selected sources stream over at most three channels of this connection.",
-            ));
+                ui.label(w::faint(if windows {
+                    "Discovered on the host: event logs with records, and log files of OpenSSH, IIS \
+                     and the firewall. Selected sources stream over at most two channels."
+                } else {
+                    "Discovered on the host: running services (journal) and log files under /var/log. \
+                     All selected sources stream over at most three channels of this connection."
+                }));
                 // Candidates + selected sources the host didn't list.
                 let mut rows: Vec<(String, String, String, sw_core::logs::Preset)> = candidates
                     .iter()
@@ -923,7 +927,7 @@ impl LogSourcesDialog {
                 rows.sort_by_key(|r| {
                     (
                         !self.selected.iter().any(|s| s.target == r.1),
-                        r.0 != "journal",
+                        r.0 != "journal" && r.0 != "eventlog",
                         r.1.clone(),
                     )
                 });
@@ -996,6 +1000,7 @@ impl LogSourcesDialog {
                             );
                             let (badge, fg) = match kind.as_str() {
                                 "journal" => ("JOURNAL", INFO),
+                                "eventlog" => ("EVENT LOG", INFO),
                                 "sudo-file" => ("SUDO", WARN),
                                 _ => ("FILE", TX2),
                             };
@@ -1018,14 +1023,28 @@ impl LogSourcesDialog {
                 field(ui, "Custom file", |ui| {
                     ui.add(
                         TextEdit::singleline(&mut self.custom)
-                            .hint_text("/opt/app/logs/app.log")
+                            .hint_text(if windows {
+                                "C:/app/logs/app.log"
+                            } else {
+                                "/opt/app/logs/app.log"
+                            })
                             .desired_width(300.0)
                             .font(egui::TextStyle::Monospace),
                     );
-                    ui.checkbox(&mut self.custom_sudo, "needs sudo");
+                    ui.checkbox(
+                        &mut self.custom_sudo,
+                        if windows { "needs admin" } else { "needs sudo" },
+                    );
                     if ui.button("Add").clicked() {
                         let path = self.custom.trim().to_owned();
-                        if sw_core::shell::is_valid_path(&path)
+                        // Windows: C:/… (backslashes allowed); Linux: an absolute path.
+                        let path = if windows {
+                            sw_core::windows::win_path(&path).unwrap_or_default()
+                        } else {
+                            path
+                        };
+                        if ((windows && !path.is_empty())
+                            || (!windows && sw_core::shell::is_valid_path(&path)))
                             && !self.selected.iter().any(|s| s.target == path)
                         {
                             let id = path
@@ -1043,7 +1062,11 @@ impl LogSourcesDialog {
                             self.custom.clear();
                             self.error = None;
                         } else {
-                            self.error = Some("Enter an absolute path (starting with /)".into());
+                            self.error = Some(if windows {
+                                "Enter a full path (C:/…)".into()
+                            } else {
+                                "Enter an absolute path (starting with /)".into()
+                            });
                         }
                     }
                 });
@@ -1120,9 +1143,24 @@ pub enum ConfirmOutcome {
 }
 
 impl ConfirmAction {
-    pub fn new(action: sw_core::actions::Action, host: &str, line: String, as_root: bool) -> Self {
+    /// `windows`: `line` is the PowerShell the action runs (protocol §18), shown as the command.
+    pub fn new(
+        action: sw_core::actions::Action,
+        host: &str,
+        line: String,
+        as_root: bool,
+        windows: bool,
+    ) -> Self {
+        let (command, line) = if windows {
+            (
+                line,
+                "powershell, script on stdin (nothing written on the server)".to_owned(),
+            )
+        } else {
+            (action.command().unwrap_or_default(), line)
+        };
         Self {
-            command: action.command().unwrap_or_default(),
+            command,
             action,
             host: host.to_owned(),
             line,
@@ -1154,7 +1192,9 @@ impl ConfirmAction {
             },
             560.0,
             |ui| {
-                ui.label(w::dim(if self.as_root {
+                ui.label(w::dim(if self.line.starts_with("powershell") {
+                    "Runs on the server (PowerShell):"
+                } else if self.as_root {
                     "Runs on the server as root (sudo):"
                 } else {
                     "Runs on the server as your user:"
@@ -1347,7 +1387,7 @@ impl FwRuleDialog {
         let line = action
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|a| sw_ssh::collector::action_line(a, sudo));
+            .and_then(|a| sw_ssh::collector::action_line(a, sudo, v.is_windows()));
         let warning = op.as_ref().ok().and_then(|o| v.fw_warning(o));
         let note = op.as_ref().ok().and_then(|o| v.fw_note(o));
         modal(
@@ -1445,7 +1485,11 @@ impl FwRuleDialog {
                 ui.add_space(2.0);
                 match (&op, &line) {
                     (Ok(o), Ok(l)) => {
-                        ui.label(w::dim("Runs on the server as root (sudo):"));
+                        ui.label(w::dim(if v.is_windows() {
+                            "Runs on the server as administrator (PowerShell):"
+                        } else {
+                            "Runs on the server as root (sudo):"
+                        }));
                         egui::Frame::NONE
                             .fill(BG0)
                             .stroke(egui::Stroke::new(1.0, LINE2))
@@ -1453,13 +1497,17 @@ impl FwRuleDialog {
                             .inner_margin(egui::Margin::symmetric(10, 8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.add(
-                                    egui::Label::new(w::mono(o.command().unwrap_or_default(), TX0))
-                                        .wrap(),
-                                );
+                                let shown = if v.is_windows() {
+                                    l.clone()
+                                } else {
+                                    o.command().unwrap_or_default()
+                                };
+                                ui.add(egui::Label::new(w::mono(shown, TX0)).wrap());
                             });
-                        ui.label(w::faint("Exact command line:"));
-                        ui.add(egui::Label::new(w::mono(l, TX2).size(11.0)).wrap());
+                        if !v.is_windows() {
+                            ui.label(w::faint("Exact command line:"));
+                            ui.add(egui::Label::new(w::mono(l, TX2).size(11.0)).wrap());
+                        }
                     }
                     (Err(e), _) | (_, Err(e)) => {
                         // Untouched form: a hint, not an error.

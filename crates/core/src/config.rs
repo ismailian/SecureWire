@@ -75,6 +75,10 @@ pub struct HostConfig {
     /// Log lines kept in memory for this host.
     #[serde(default = "default_log_cap")]
     pub log_cap: u32,
+    /// `linux` or `windows`, learned from the first session's probe (empty until then);
+    /// shown as a logo on the welcome screen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub platform: String,
 }
 
 fn default_port() -> u16 {
@@ -103,6 +107,7 @@ impl HostConfig {
             logs: vec![],
             log_backlog: default_backlog(),
             log_cap: default_log_cap(),
+            platform: String::new(),
         }
     }
 

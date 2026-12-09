@@ -32,4 +32,7 @@ if [ -r /etc/os-release ]; then
 fi
 # client address, client port, server address, sshd port: for the firewall's lockout check
 echo "ssh=${SSH_CONNECTION:-}"
+# A POSIX shell on Windows (Git Bash, MSYS, Cygwin as sshd's shell) is not Linux: the
+# client then asks the Windows probe instead (protocol §18).
+echo "uname=$(uname -s 2>/dev/null)"
 echo "probe=done"

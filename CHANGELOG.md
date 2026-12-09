@@ -3,6 +3,11 @@
 Each release's bullet lines become the "What's new" list in the app's update dialog
 (`packaging/latest-json.py` → `site/releases/latest.json`). Keep them short.
 
+## 1.4.0 — 2026-12-09
+
+- Windows servers: live metrics, services, Event Log, Windows Firewall rules, Files tab and actions over the same SSH connection (Windows PowerShell; nothing installed on the server).
+- The welcome screen shows a Windows or Linux logo next to each saved host, learned on its first session.
+
 ## 1.3.1 — 2026-12-08
 
 - The server's public IP is shown under its address in the Host section.

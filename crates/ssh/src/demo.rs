@@ -903,6 +903,7 @@ impl DemoHost {
                 let line = crate::collector::action_line(
                     &sw_core::actions::Action::Firewall(op.clone()),
                     SudoMode::Root,
+                    false,
                 );
                 let (ok, output) = match line {
                     Ok(line) => {
@@ -932,6 +933,7 @@ impl DemoHost {
                 let line = crate::collector::action_line(
                     &sw_core::actions::Action::Crontab(e.clone()),
                     SudoMode::Root,
+                    false,
                 );
                 let (ok, output) = match line {
                     Ok(line) if e.old == self.server.crontab => {
@@ -961,7 +963,7 @@ $ {line}
             }
             // Nothing runs on a demo host: report what would have run.
             Command::RunAction { id, action } => {
-                let output = match crate::collector::action_line(&action, SudoMode::Root) {
+                let output = match crate::collector::action_line(&action, SudoMode::Root, false) {
                     Ok(line) => format!(
                         "(demo host — nothing was run)
 $ {line}
