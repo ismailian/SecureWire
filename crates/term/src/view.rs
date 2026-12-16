@@ -43,6 +43,9 @@ pub struct TerminalView {
     scroll_accum: f32,
     mouse_down: Option<u8>,
     focus_requested: bool,
+    /// The context menu asked for a paste: the text arrives next frame, after the
+    /// menu click moved focus away, so accept that one Paste event without focus.
+    paste_requested: bool,
 }
 
 impl TerminalView {
@@ -55,6 +58,7 @@ impl TerminalView {
             scroll_accum: 0.0,
             mouse_down: None,
             focus_requested: true,
+            paste_requested: false,
         }
     }
 
@@ -121,10 +125,14 @@ impl TerminalView {
         let mode = *t.mode();
 
         // ---- input ----
-        if focused {
+        let menu_paste = std::mem::take(&mut self.paste_requested) && interactive;
+        if focused || menu_paste {
             let events = ui.input(|i| i.events.clone());
             let mods = ui.input(|i| i.modifiers);
             for ev in events {
+                if !focused && !matches!(ev, Event::Paste(_)) {
+                    continue;
+                }
                 match ev {
                     Event::Text(s) if !(mods.alt && !mods.ctrl) => {
                         out.input.extend_from_slice(s.as_bytes())
@@ -436,12 +444,18 @@ impl TerminalView {
         }
         drop(g);
 
-        context_menu(&resp, term, &mut out, mode);
+        if context_menu(&resp, term) {
+            self.paste_requested = true;
+            self.focus_requested = true;
+            ui.ctx().request_repaint();
+        }
         out
     }
 }
 
-fn context_menu(resp: &Response, term: &Terminal, out: &mut ViewOutput, mode: TermMode) {
+/// Returns true when Paste was clicked.
+fn context_menu(resp: &Response, term: &Terminal) -> bool {
+    let mut paste = false;
     resp.context_menu(|ui| {
         let sel = term
             .lock()
@@ -461,14 +475,15 @@ fn context_menu(resp: &Response, term: &Terminal, out: &mut ViewOutput, mode: Te
             // egui has no synchronous clipboard read; ask the platform for a Paste event.
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            paste = true;
             ui.close();
         }
         if ui.button("Clear scrollback").clicked() {
             term.lock().term.grid_mut().clear_history();
             ui.close();
         }
-        let _ = (out, mode);
     });
+    paste
 }
 
 /// App-level shortcuts the terminal must not swallow (ui-spec §6).
