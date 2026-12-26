@@ -4,6 +4,7 @@ use egui::{Align, Layout, RichText, ScrollArea, Ui, vec2};
 use egui_phosphor::regular as ph;
 use sw_core::Section;
 use sw_core::format;
+use sw_core::model::Mount;
 use sw_ssh::api::SudoMode;
 
 use crate::state::{HostUi, HostView, Request};
@@ -96,17 +97,21 @@ fn host(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
 }
 
 fn cpu(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
-    let load = v
-        .cpu
-        .as_ref()
-        .map(|c| format!("load {:.2} {:.2} {:.2}", c.load[0], c.load[1], c.load[2]));
+    let is_open = *open(hu, "cpu");
+    let sum = v.cpu.as_ref().map(|c| {
+        if is_open {
+            format!("load {:.2} {:.2} {:.2}", c.load[0], c.load[1], c.load[2])
+        } else {
+            format!("{:.0}% · load {:.2}", c.total, c.load[0])
+        }
+    });
     section(
         ui,
         open(hu, "cpu"),
         ph::CPU,
         "CPU",
         |ui| {
-            ui.label(w::meta(load.unwrap_or_default()));
+            ui.label(w::meta(sum.unwrap_or_default()));
         },
         |ui| {
             let Some(c) = &v.cpu else {
@@ -214,6 +219,16 @@ fn legend(ui: &mut Ui, c: egui::Color32, t: &str) {
     ui.label(w::faint(t));
 }
 
+/// The mount the Disk header reports: the fullest one once any passes 80 %, else the root.
+fn header_mount(mounts: &[Mount]) -> Option<&Mount> {
+    mounts
+        .iter()
+        .filter(|m| m.frac() >= 0.8)
+        .max_by(|a, b| a.frac().total_cmp(&b.frac()))
+        .or_else(|| mounts.iter().find(|m| m.mount == "/"))
+        .or_else(|| mounts.first())
+}
+
 fn disk(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
     let over = v.mounts.iter().filter(|m| m.frac() >= 0.8).count();
     let mut reqs = Vec::new();
@@ -223,10 +238,22 @@ fn disk(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
         ph::HARD_DRIVE,
         "Disk",
         |ui| {
+            let Some(m) = header_mount(&v.mounts) else {
+                return;
+            };
+            let pct = m.frac() * 100.0;
             if over > 0 {
                 w::badge(ui, &format!("{over} > 80%"), WARN, WARN_DIM);
-            } else if !v.mounts.is_empty() {
-                ui.label(w::meta("ok"));
+                let col = if pct >= 90.0 { ERR } else { WARN };
+                ui.label(w::meta(format!("{pct:.0}%")).color(col));
+                ui.add(egui::Label::new(w::meta(&m.mount)).truncate());
+            } else {
+                ui.label(w::meta(format!(
+                    "{} / {} GiB · {pct:.0}%",
+                    format::gib(m.used),
+                    format::gib(m.size)
+                )))
+                .on_hover_text(&m.mount);
             }
         },
         |ui| {
@@ -293,14 +320,26 @@ fn disk(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
 fn network(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
     let mut net_reqs = Vec::new();
     let reqs = &mut net_reqs;
-    let iface = v.net.as_ref().map(|n| n.iface.clone());
+    let is_open = *open(hu, "net");
     section(
         ui,
         open(hu, "net"),
         ph::NETWORK,
         "Network",
         |ui| {
-            ui.label(w::mono(iface.unwrap_or_default(), TX2));
+            let Some(n) = &v.net else { return };
+            if is_open {
+                ui.label(w::mono(&n.iface, TX2));
+                return;
+            }
+            // Right to left: upload is added first so download reads first.
+            for (icon, bps, col) in [
+                (ph::ARROW_UP, n.tx_bps, ACC),
+                (ph::ARROW_DOWN, n.rx_bps, INFO),
+            ] {
+                ui.label(w::meta(format!("{icon} {}", format::rate(bps))).color(col))
+                    .on_hover_text(&n.iface);
+            }
         },
         |ui| {
             let Some(n) = &v.net else { return };
@@ -488,3 +527,7 @@ fn sessions(ui: &mut Ui, v: &HostView, hu: &mut HostUi) {
         },
     );
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/app/panels/system.rs"]
+mod tests;

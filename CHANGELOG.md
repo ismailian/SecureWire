@@ -3,6 +3,12 @@
 Each release's bullet lines become the "What's new" list in the app's update dialog
 (`packaging/latest-json.py` → `site/releases/latest.json`). Keep them short.
 
+## 1.4.1 — 2026-12-26
+
+- Collapsed sections in the left panel show live usage: CPU %, disk space and network rates.
+- Fixed: memory and session numbers froze while their section was collapsed.
+- Fixed: Paste in the terminal's right-click menu works.
+
 ## 1.4.0 — 2026-12-09
 
 - Windows servers: live metrics, services, Event Log, Windows Firewall rules, Files tab and actions over the same SSH connection (Windows PowerShell; nothing installed on the server).

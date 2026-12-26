@@ -677,11 +677,12 @@ impl SecureWireApp {
             let left = |k| l.left && u.is_open(k);
             let right = |k| l.right && u.is_open(k);
             let wanted: [(Section, bool); 15] = [
-                (Section::Mem, left("mem")),
-                (Section::Net, left("net")),
-                (Section::Df, left("disk")),
+                // Their header summaries stay live while collapsed (protocol §5).
+                (Section::Mem, l.left),
+                (Section::Net, l.left),
+                (Section::Df, l.left),
                 (Section::Dio, left("disk")),
-                (Section::Who, left("who")),
+                (Section::Who, l.left),
                 (
                     Section::Svc,
                     right("services") && u.service_mode != ServiceMode::Manual,

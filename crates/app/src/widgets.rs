@@ -69,6 +69,8 @@ pub fn section(
             .layout(Layout::right_to_left(Align::Center)),
     );
     s.spacing_mut().item_spacing.x = 6.0;
+    // A narrow panel cuts the summary instead of drawing it over the title.
+    s.shrink_clip_rect(right);
     summary(&mut s);
     if *open {
         egui::Frame::NONE

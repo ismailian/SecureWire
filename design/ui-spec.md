@@ -9,7 +9,7 @@ Companion to the clickable prototype in [`prototype/index.html`](prototype/index
 1. **The terminal is the hero.** It gets the largest area and keyboard focus by default. Everything else supports it — information you would otherwise type commands to get.
 2. **Glanceable, then drillable.** Each section shows a one-line summary in its header (`5.1 / 7.8 GiB`, `1 > 80%`, `17 banned`) so the panel is useful even fully collapsed. Expand for detail; click for action.
 3. **Calm by default, loud on problems.** Neutral grays everywhere; color is reserved for state (ok / warn / error / info) and the single teal accent for focus and selection. A failed service is the reddest thing on screen.
-4. **Pay only for what you look at.** Collapsed sections and hidden panels stop collecting (see `collector-protocol.md §5`). The UI must make this visible: a collapsed section's header still shows its last summary with its age.
+4. **Pay only for what you look at.** Hidden panels stop collecting; a collapsed section collects only what its header summary needs (see `collector-protocol.md §5`).
 5. **Every number has a unit and an age.** Units: binary (KiB, MiB, GiB) for memory/disk sizes, decimal per second (KB/s, MB/s) for rates, `%` for utilisation. Tabular figures everywhere numbers update.
 6. **Show the command.** Anything the app runs on the user's behalf can be revealed ("Read via `sudo -n ufw status verbose`"), and any action that changes the server shows the exact command before running it.
 7. **Cheap to draw.** Flat fills, 1 px strokes, radius ≤ 4 px, no gradients, no blur, no animation except the live-dot pulse and a 1 s highlight on new log lines. Everything here maps to plain `egui::Painter` calls.
@@ -68,10 +68,10 @@ Header: title, age of last fast sample, pause sampling, collapse all.
 | Section | Header summary | Body |
 |---|---|---|
 | Host | `up 41d 6h` | OS, kernel, hardware (vCPU · RAM · virt), address, public IP (as the server sees it, protocol §4; hidden when unknown), privilege badge (`SUDO -n OK` / `NO SUDO` / `ROOT`). Static — fetched once. |
-| CPU | `load 0.42 0.51 0.48` | Big % (user/sys/iowait/steal breakdown), 2-min sparkline (60 × 2 s), per-core mini bars (grid of 4 columns; > 16 cores → show top 8 busiest + "all cores" toggle). |
+| CPU | `load 0.42 0.51 0.48`; collapsed: `7% · load 0.42` | Big % (user/sys/iowait/steal breakdown), 2-min sparkline (60 × 2 s), per-core mini bars (grid of 4 columns; > 16 cores → show top 8 busiest + "all cores" toggle). |
 | Memory | `5.1 / 7.8 GiB` | RAM bar segmented used / cache, swap bar, legend with values. |
-| Disk | `1 > 80%` badge or `ok` | One row per real mount: path, used/total, bar (amber > 80 %, red > 90 %), I/O read/write rates. Click mount → palette action "Largest directories under …". |
-| Network | primary interface name | ↓/↑ rates, dual sparkline (rx filled info-blue, tx teal line), listening ports as chips — **one chip per port** (`22 sshd`), public first, local-only dim, a public port a deny-by-default firewall doesn't allow in amber; at most 12 chips, then `+n`. "All n sockets…" (and any chip) opens the **Listening sockets** dialog. Below: **TUNNELS** — one row per active tunnel: `127.0.0.1:13306 → 3306 mysqld`, copy, open in browser (web ports), close. |
+| Disk | Root mount: `12.3 / 40.0 GiB · 31%`. Any mount over 80 %: the fullest one, `/var 91%`, + `1 > 80%` badge | One row per real mount: path, used/total, bar (amber > 80 %, red > 90 %), I/O read/write rates. Click mount → palette action "Largest directories under …". |
+| Network | primary interface name; collapsed: `↓ 1.2 KB/s ↑ 820 B/s` (interface on hover) | ↓/↑ rates, dual sparkline (rx filled info-blue, tx teal line), listening ports as chips — **one chip per port** (`22 sshd`), public first, local-only dim, a public port a deny-by-default firewall doesn't allow in amber; at most 12 chips, then `+n`. "All n sockets…" (and any chip) opens the **Listening sockets** dialog. Below: **TUNNELS** — one row per active tunnel: `127.0.0.1:13306 → 3306 mysqld`, copy, open in browser (web ports), close. |
 | Sessions | `2 users` | `who` rows: user, tty, from, idle; your own session tagged `YOU`. Footer note linking failed-login count to Security. |
 
 ### 3.3 Center — TERMINAL

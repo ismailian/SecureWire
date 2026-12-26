@@ -67,7 +67,7 @@ One command per line. Unknown commands are ignored (forward compatible).
 | Command | Effect |
 |---|---|
 | `TIER <fast\|medium\|slow> <seconds>` | Change a tier interval (used for focus-aware throttling, §5). |
-| `ON <section>` / `OFF <section>` | Enable/disable a section. Collapsed or hidden UI sections are `OFF`. |
+| `ON <section>` / `OFF <section>` | Enable/disable a section. Hidden UI sections are `OFF`; collapsed ones too, except those feeding a live header (§5). |
 | `NOW <section>` | Emit a section immediately (refresh button, section expanded). |
 | `SVC <unit> <unit> …` | Replace the watched-unit list. |
 | `PING <n>` | Script replies `␞PONG <n>` — used for the RTT shown in the status bar. |
@@ -172,7 +172,7 @@ The cheapest sample is the one never taken.
 
 | UI state | Client sends |
 |---|---|
-| Section collapsed / panel hidden | `OFF <section>` (re-`ON` + `NOW` when shown) |
+| Section collapsed / panel hidden | `OFF <section>` (re-`ON` + `NOW` when shown). Exception: `mem`, `net`, `df` and `who` stay `ON` while the left panel is visible, because their collapsed headers show live values; `dio` and `ports` still stop |
 | Window unfocused | `TIER fast 10`, `TIER medium 30` |
 | Window minimized / host tab not active | `TIER fast 30`, `TIER medium 120`, slow sections `OFF` (alerts still evaluated on what arrives) |
 | Focus regained | restore tiers + `NOW cpu` so numbers are fresh instantly |
