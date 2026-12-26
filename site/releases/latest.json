@@ -1,26 +1,27 @@
 {
-  "version": "1.4.0",
-  "date": "2026-12-09",
+  "version": "1.4.1",
+  "date": "2026-12-26",
   "notes": [
-    "Windows servers: live metrics, services, Event Log, Windows Firewall rules, Files tab and actions over the same SSH connection (Windows PowerShell; nothing installed on the server).",
-    "The welcome screen shows a Windows or Linux logo next to each saved host, learned on its first session."
+    "Collapsed sections in the left panel show live usage: CPU %, disk space and network rates.",
+    "Fixed: memory and session numbers froze while their section was collapsed.",
+    "Fixed: Paste in the terminal's right-click menu works."
   ],
-  "page": "https://github.com/ismailian/SecureWire/releases/tag/v1.4.0",
+  "page": "https://github.com/ismailian/SecureWire/releases/tag/v1.4.1",
   "assets": {
     "windows-x86_64": {
-      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.4.0/securewire-v1.4.0-windows-x86_64-setup.exe",
-      "sha256": "427fc63f350065e187498e3eb87dd4b915a3e7a9f1d803f6bf394220ebc28eb9",
-      "size": 7047550
+      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.4.1/securewire-v1.4.1-windows-x86_64-setup.exe",
+      "sha256": "2384621287ac90368a632078d99f370547415dfb00d8b75fb26ea47f75c13035",
+      "size": 7016692
     },
     "linux-x86_64": {
-      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.4.0/securewire-v1.4.0-linux-x86_64.AppImage",
-      "sha256": "01dfa689fc366c7d8e395c443a05e79b406c7ea18d11b8b464463c0e5e5f10be",
-      "size": 9009656
+      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.4.1/securewire-v1.4.1-linux-x86_64.AppImage",
+      "sha256": "bd1b635a599d2456150ef1bed1b2399efaa993d4041e0fb45faacdf67f7ceb87",
+      "size": 8940024
     },
     "macos-aarch64": {
-      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.4.0/securewire-v1.4.0-macos-aarch64.dmg",
-      "sha256": "a809d615fe7789dea808e5fdd92283b535fe87a4f4ae98dca14a9a6d9486acc7",
-      "size": 7130253
+      "url": "https://github.com/ismailian/SecureWire/releases/download/v1.4.1/securewire-v1.4.1-macos-aarch64.dmg",
+      "sha256": "651c15c25e23385604e390f691ee8262b003dea97044c7e7220e1bde1ee6a582",
+      "size": 7091640
     }
   }
 }
