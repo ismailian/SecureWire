@@ -132,6 +132,7 @@ jobs:
           path: latest.json
       - uses: softprops/action-gh-release@v2
         with:
+          name: SecureWire ${{ github.ref_name }}
           draft: true
           files: |
             dist/*
